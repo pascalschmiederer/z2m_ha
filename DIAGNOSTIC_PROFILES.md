@@ -118,13 +118,16 @@ behavior must be verified in the target HA/Zigbee2MQTT installation.
 The settings fold previously used the selected profile as its identity, so changing
 profiles or saving a new one collapsed it. Its identity is now stable; paints capture
 the current fold state before replacing markup and ignore queued toggle events from
-replaced elements. Form edits survive these paints.
+replaced elements. Form edits survive these paints. Closing the parent pane with X,
+Escape or Back resets its nested folds; reopening starts collapsed. Retained markup
+and delayed toggle events from a closed pane cannot restore the old expansion state.
 
 Warning selections previously remained inherited unless the inheritance switch was
 changed separately, silently discarding the selected exclusions on save. Selection
 changes now override inheritance automatically, with readable warning labels.
 
-Regression coverage includes these form events and delayed toggles, thermostat
+Regression coverage includes these form events, closing and reopening the parent
+pane, delayed toggles from previous openings, thermostat
 profile reassessment in overview/device/history without modifying raw statistics,
 independent failure exclusions, preserved retry/loss warnings, and full simulated
 network-test runs using the device policy. Focus-error regressions for device,
@@ -132,6 +135,6 @@ network and wake-up tests remain part of the panel suite. These checks do not cl
 that the target Firefox session or physical thermostats have been verified.
 
 Local validation of these fixes: the complete Python suite passed (280 tests), the
-panel harness passed 959 checks, the map harness passed 243 checks, and the timing
+panel harness passed 965 checks, the map harness passed 243 checks, and the timing
 extension harness passed 121 checks. The naming checks also passed. All are software
 tests; no physical Home Assistant/Zigbee2MQTT acceptance run was performed.

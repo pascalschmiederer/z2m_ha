@@ -2736,8 +2736,11 @@ class Z2MPanel extends HTMLElement {
       .dg-hl { display:flex; align-items:center; gap:var(--ha-space-3, 12px); min-width:0; min-height:56px; }
       .dg-hl h2 { font-size:var(--ha-font-size-2xl, 22px); font-weight:var(--ha-font-weight-medium, 500); line-height:1.25; }
       .dg-hl p { color:var(--secondary-text-color); font-size:var(--ha-font-size-m, 14px); margin-top:2px; }
-      .dg-ctl, .dg-btns { display:flex; align-items:center; gap:var(--ha-space-2, 8px); flex-wrap:wrap; min-width:0; }
-      .dg-test { --ha-button-height:44px; --wa-form-control-height:44px; min-height:44px; }
+      .dg-ctl { display:flex; align-items:center; justify-content:flex-end; gap:var(--ha-space-3, 12px);
+                flex-wrap:wrap; min-width:0; max-width:100%; }
+      .dg-btns { display:flex; align-items:center; gap:var(--ha-space-2, 8px); flex:none; flex-wrap:nowrap; }
+      .dg-run { --ha-button-height:44px; --wa-form-control-height:44px; min-height:44px; flex:none; }
+      .dg-btns .dg-cog { flex:none; }
       .dg-seg { display:inline-flex; padding:3px; gap:2px; border-radius:var(--ha-border-radius-pill, 999px);
                 background:var(--secondary-background-color); }
       .dg-seg button { min-width:44px; min-height:44px; padding:0 var(--ha-space-3, 12px); border:0; cursor:pointer;
@@ -2983,7 +2986,6 @@ class Z2MPanel extends HTMLElement {
         .dg-r.dg-th .c-r { display:block; }
         .dg-r.dg-more { display:flex; min-height:46px; }
       }
-      @container z2m (max-width:359px) { .dg-ctl, .dg-btns { flex-wrap:wrap; } }
       @container z2m (max-width:679px) {
         .dg { padding:0 var(--ha-space-3, 12px); }
         .dg-top { align-items:flex-start; }
@@ -3029,6 +3031,11 @@ class Z2MPanel extends HTMLElement {
         .dg-fold { padding-left:var(--ha-space-3, 12px); padding-right:var(--ha-space-3, 12px); }
         .dg-q { flex:1 1 10rem; }
         .dg-fact > ha-button { margin-left:0; }
+      }
+      @container z2m (max-width:439px) {
+        .dg-ctl { display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--ha-space-2, 8px); }
+        .dg-btns { justify-content:flex-end; }
+        .dg-run { flex:1 1 auto; }
       }
       @media (prefers-reduced-motion: reduce) {
         .dg-sk, .dg-in.fade, .dg-layer .dg-panel, .dg-layer .dg-scrim, .dg-card.grow *, .dg-slot.now { animation:none !important; }
@@ -8866,9 +8873,9 @@ class Z2MPanel extends HTMLElement {
     let btn = '';
     if (this._latCap('probe')) {
       btn = T.running
-        ? `<ha-button appearance="plain" size="m" class="dg-test" data-act="latcancel" data-fk="test"${
+        ? `<ha-button appearance="plain" size="m" class="dg-run" data-act="latcancel" data-fk="test"${
           T.cancel ? ' disabled' : ''}>${T.cancel ? 'Stopping\u2026' : 'Cancel test'}</ha-button>`
-        : `<ha-button appearance="filled" size="m" class="dg-test" data-act="lattest" data-fk="test">${
+        : `<ha-button appearance="filled" size="m" class="dg-run" data-act="lattest" data-fk="test">${
           icon(MDI.play)}Test now</ha-button>`;
     }
     return `${btn}<button type="button" class="dg-cog" data-act="dgsettings" data-fk="cog"
@@ -9877,6 +9884,9 @@ class Z2MPanel extends HTMLElement {
       });
       this._dgEl = el;
     }
+    // Closed layers retain their element for reuse. A new opening must not read
+    // the previous session's expanded sections back from that retained markup.
+    if (!had) this._dgEl.innerHTML = '';
     this._dgPainted = null;
     this._diagLayerHost();
     this._diagLayerPaint();
@@ -9914,6 +9924,11 @@ class Z2MPanel extends HTMLElement {
     ui.entering = false;
     if (lay.kind === 'device') this._latWakeStop();
     const el = this._dgEl;
+    if (el) {
+      for (const fold of el.querySelectorAll('[data-latfold]')) {
+        this._lat.open[fold.dataset.latfold] = false;
+      }
+    }
     const done = () => {
       if (ui.layer) return;
       if (el && el.parentNode) el.parentNode.removeChild(el);
@@ -10755,6 +10770,7 @@ class Z2MPanel extends HTMLElement {
       el._z2mLat = true;
       const key = el.dataset.latfold;
       el.addEventListener('toggle', () => {
+        if (r === this._dgEl && !this._lat.ui.layer) return;
         // A queued toggle from an element replaced by a live update is obsolete.
         if (!Array.from(r.querySelectorAll('[data-latfold]')).includes(el)) return;
         this._lat.open[key] = !!el.open;
