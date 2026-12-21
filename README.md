@@ -1,14 +1,18 @@
 # Zigbee for Home Assistant (Zigbee2MQTT)
 
-Gives Zigbee2MQTT the same kind of first-class surface in Home Assistant that
-**Z-Wave JS** and **ZHA** have: an entry under *Settings → Devices & Services* whose
-**Configure** button opens a dashboard for managing the network — without leaving Home
-Assistant for Zigbee2MQTT's own web UI.
+A custom Home Assistant integration for managing and diagnosing a Zigbee2MQTT
+network. It adds a **Zigbee** sidebar entry, a dashboard behind
+*Settings → Devices & Services → Zigbee → Configure*, and a network-map card for
+Home Assistant dashboards.
 
-There is deliberately **no sidebar item**. Z-Wave JS does not add one either; a hub
-integration belongs behind its entry, not in the navigation. The panel is wired with
-`config_panel_domain`, which is the frontend's own mechanism for this — it resolves the
-Configure link by matching `config_panel_domain` against the integration domain.
+Zigbee2MQTT continues to run the Zigbee network. This integration communicates with it
+through Home Assistant's MQTT integration; it does not replace Zigbee2MQTT or connect
+a second Zigbee stack to the coordinator. The panel requires a Home Assistant
+administrator account.
+
+When Z-Wave JS is already loaded at setup, the integration also adds a **Z-Wave**
+sidebar shortcut to Home Assistant's existing Z-Wave dashboard. That shortcut does
+not implement or manage a separate Z-Wave integration.
 
 Zigbee2MQTT already exposes every device as MQTT entities. What it does not give you
 is a *Home Assistant–native place to manage the network*: rename a device, change its
@@ -17,18 +21,36 @@ open the network for pairing. That is what this integration adds.
 
 ## Status
 
-Working and in daily use against Zigbee2MQTT **2.13** with 45 devices. Written to be
-tweaked — see [Design notes](#design-notes) before changing things.
+The integration manifest declares version **1.19.4**. This checkout also contains
+unreleased work on `feature/device-diagnostic-profiles`: configurable diagnostic
+thresholds, profiles, warning exclusions and automatic-check preferences per device,
+as well as the manual-test focus fix.
+
+The new diagnostic settings have automated software coverage, including Home
+Assistant's test harness with mocked MQTT. Physical-device behavior of these branch
+changes still needs verification in the target Home Assistant/Zigbee2MQTT installation.
+See [Diagnostic settings and profiles](#diagnostic-settings-and-profiles) and the
+[branch testing guide](DIAGNOSTIC_PROFILES.md). A HACS release installation does not
+necessarily include the changes in this checkout.
 
 ## Requirements
 
 | Needs | Why |
 | --- | --- |
-| Home Assistant **2026.10** or newer | `config_panel_domain` panel registration, and the device-registry calls that Home Assistant 2027 keeps |
+| Home Assistant **2026.10.0** or newer | Minimum declared in `hacs.json`; local Python tests pin Home Assistant 2026.11.0 |
 | Zigbee2MQTT **2.x** | The `bridge/request/*` API shape this targets |
 | The **MQTT** integration configured | This integration speaks MQTT through it |
 
-No Python dependencies, no build step, no bundled frontend framework.
+Home Assistant installs the Python requirement **`zigpy-znp==1.1.0`** declared in
+`custom_components/z2m/manifest.json`. The frontend is plain JavaScript with no build
+step or bundled framework.
+
+Detailed timing diagnostics and streamed map scans require
+`advanced.enable_external_js: true` in Zigbee2MQTT. The integration installs and
+updates `z2m_ha_lqi.js` and `z2m_ha_timing.js` itself. Without permission to install
+extensions, the map can fall back to Zigbee2MQTT's regular scan and timing diagnostics
+report why they are unavailable. SMLIGHT ZeroStack telemetry is optional and disabled
+until enabled in Diagnostics settings; basic device management does not require it.
 
 ## Install
 
@@ -42,9 +64,17 @@ Then *Settings → Devices & Services → Add integration → **Zigbee***. The o
 question is the MQTT base topic, which must match `mqtt.base_topic` in your
 Zigbee2MQTT `configuration.yaml` (default `zigbee2mqtt`).
 
-To open it afterwards: *Settings → Devices & Services → **Zigbee** → Configure*. It is
-not in the sidebar by design, and the panel URL is `/z2m` if you want to bookmark or
-iframe it.
+To open it afterwards, choose **Zigbee** in the sidebar or
+*Settings → Devices & Services → Zigbee → Configure*. The panel URL is `/z2m`.
+The integration supports one configuration entry and one MQTT base topic per Home
+Assistant instance.
+
+**Testing this branch:** install the complete `custom_components/z2m` directory from
+this checkout, not just the panel JavaScript. After replacing the files, restart Home
+Assistant so the Python code is loaded and the Zigbee2MQTT extensions are updated;
+then reload the browser. Diagnostic preferences and history are persisted by Home
+Assistant. Follow [DIAGNOSTIC_PROFILES.md](DIAGNOSTIC_PROFILES.md) for the controls
+and manual acceptance checks.
 
 ## What you get
 
@@ -55,17 +85,31 @@ banner when Zigbee2MQTT is holding a pending restart.
 battery marker.
 
 **Device page** — identity (IEEE, network address, firmware build, whether
-Zigbee2MQTT has a converter for it), rename, and a **settings form generated from
-Zigbee2MQTT's own per-device `options` schema**. Nothing is hard-coded per model: if
-Zigbee2MQTT reports a numeric/binary/enum/text option for a device, it renders with
-that device's own label, description and bounds.
+Zigbee2MQTT has a converter for it), rename, live controls backed by Home Assistant
+entities, and settings generated from Zigbee2MQTT's device `exposes` and `options`
+schemas. Settings use the reported labels, descriptions, units and bounds, including
+numeric, binary, enum, text and composite values.
 
-**Maintenance** — reconfigure, re-interview, check for firmware update, and remove
-(with an explicit force path, which is honest about needing a factory reset before the
-device can join anywhere again).
+**Maintenance and firmware** — reconfigure, re-interview and remove devices, with an
+explicit force-removal path. The Firmware page (`/z2m/ota`) can check eligible devices,
+start or schedule OTA updates, cancel schedules, abort an update where supported, and
+show progress, remaining time and errors received from Zigbee2MQTT.
 
-**Network** — coordinator type and firmware, channel, PAN ID, extended PAN ID, log
-level. The network key is deliberately never shown.
+**Bindings and reporting** — per-device bindings and a network-wide overview
+(`/z2m/bindsall`), including direct device/group control, incoming bindings and reports
+to the coordinator. Bindings can be added and removed. Attribute-level reporting
+configuration is available through the WebSocket API; the panel does not have a
+separate editor for its intervals and reportable-change values.
+
+**Groups** — create, rename and delete groups and manage endpoint membership.
+
+**Logs and options** — a live Zigbee2MQTT log view (`/z2m/logs`), log-level selection,
+permit joining and restart controls (`/z2m/settings`), plus a coordinator backup
+archive download. These controls are a subset of Zigbee2MQTT's configuration, not a
+full editor for its configuration file.
+
+**Network information** — coordinator type and firmware, channel, PAN ID and extended
+PAN ID (`/z2m/network`). The network key is deliberately never shown.
 
 **Diagnostics** — one screen that answers *is everything fine, which device
 misbehaves and why, where are the weak spots, did it get worse*. A headline says how
@@ -91,10 +135,9 @@ everything else. The label on that path is deliberate:
   quality. Routers pick routes dynamically, so live traffic may differ. The map says
   so rather than implying certainty it does not have.
 
-A scan walks the coordinator's and every router's neighbour table — 15 of the 45
-devices on the network it was built against; end devices hold no neighbour table and
-reach the map through their parent's. Requests are paced (at most two outstanding, at
-least a second apart) because what hurts a mesh is a burst, not a request. The result
+A scan walks the coordinator's and routers' neighbour tables. End devices hold no
+neighbour table and reach the map through their parent's. Requests are paced (at most
+two outstanding, at least a second apart) because what hurts a mesh is a burst, not a request. The result
 is **cached** (10 minutes by default) and opening the map reads that cache: visiting
 the page does not re-probe the mesh. A scan runs when there is nothing cached yet —
 the first open after a restart — or when you ask for one. What changed is that the
@@ -104,7 +147,7 @@ watch it happen.
 Streaming it needs a per-device neighbour-table query, which Zigbee2MQTT's
 first-party endpoint does not offer — that one walks every router inside a single
 request and answers once, at the end. So the integration installs an extension
-(`z2m_ha_lqi.js`, ~180 lines, in this repository; a second one, `z2m_ha_timing.js`, is described under *Response times* below) into Zigbee2MQTT **once, on setup,
+(`z2m_ha_lqi.js`, in this repository; a second one, `z2m_ha_timing.js`, is described under *Response times* below) into Zigbee2MQTT **once, on setup,
 and leaves it installed**. That is the opposite of what the integration this replaces
 did: it saved its extension when the panel opened and removed it when the panel
 closed, so every visit re-walked every router. Persisting one file is what removes
@@ -148,6 +191,8 @@ title: Zigbee mesh # optional
 
 No resource registration is needed — the integration serves the file and registers it
 with the frontend itself. The card reads the cached scan and will never trigger one.
+In this branch it also reads diagnostic policies and status, follows diagnostic
+updates, and releases its subscription when removed.
 
 ## Response times
 
@@ -240,11 +285,15 @@ measures the scan rather than the device. The extension keeps its background che
 quiet for 15 s after a person's test, so they never slip in between its messages. A device's own page has a *Responsiveness* section built from that same pane
 (without *Open device*), above the trend chart.
 
-The cog opens the settings: the switch for background checks, the opt-in
-coordinator telemetry, *Check the coordinator* with *Verify now*, and the text on how
-these numbers are measured.
+The cog opens diagnostic thresholds and profiles, the master switch for background
+checks, opt-in coordinator telemetry, *Check the coordinator* with *Verify now*, and
+the text on how these numbers are measured. Individual device settings are also
+available in the device pane and the device page.
 
 **What is measured**
+
+Numeric warning boundaries in the descriptions below are built-in defaults.
+Configurable criteria follow the effective global/profile/device settings.
 
 | | What it is | Depends on |
 | --- | --- | --- |
@@ -256,7 +305,7 @@ these numbers are measured.
 | Route, `route` | The relays the coordinator last saw for the device, how often they changed, how often a route had to be rediscovered | Z-Stack |
 | Hops and last relay, `rx.hops`, `rx.last_hop` | How many radio hops each frame took to reach the coordinator, and which router handed it over last (`null` address: heard from the device itself) | Z-Stack firmware that appends the radio details to every message (`caps.hops`); a hop count is exact once a direct frame from the device has shown its starting radius or its own route records have confirmed it, until then it is marked `assumed` |
 | Report numbering, `rx.reports` | How many of a device's own messages the coordinator never heard, counted from the sequence number the device puts on every message: the numbers it skipped are the messages lost on the way here. Only shown for a device whose counter is shown to be a plain one (see below) | A Z-Stack firmware whose raw stream the extension can read (`caps.seq`) |
-| Cells, `timeline` | One cell per bucket of the period, oldest first: 12 of 5 minutes (1 h), 24 hours, 7 days, 14 days. Each cell is *nothing heard*, *ordinary* or *trouble*, and a count of devices in trouble per cell. A cell is trouble on that bucket alone when it has at least 3 attempts with a tenth or more failing, or at least 3 answers with a median ≥ 400 ms or p95 ≥ 1 s, or a trusted report counter with at least 3 missed and ≥ 2 % | The same measurements as the flags |
+| Cells, `timeline` | One cell per bucket of the period, oldest first: 12 of 5 minutes (1 h), 24 hours, 7 days, 14 days. Each cell is *nothing heard*, *ordinary* or *trouble*, plus a count of devices in trouble per cell. Delivery failures, retries, slow answers and trusted report loss are judged on that bucket alone using the current device policy and warning exclusions. Legacy cell-specific sample requirements apply unless explicitly overridden | The same measurements as the flags |
 | Longer period, `base` | The same device over the next longer period (1 h → 24 h, 24 h → 7 d, 7 d → 14 d; none for 14 d): lost reports, median, answered share. The screen marks lost reports as rising when at least 1.25 times the longer figure and at least a point more | — |
 | Own first link, `link` | The device's **own** first link: the other end (`coordinator` or a relay), signal in dBm and LQI, bars (RSSI ≥ −66 four, ≥ −74 three, ≥ −84 two, else one; from LQI ≥ 130, ≥ 100, ≥ 60), `weak` (−85 dBm or lower, LQI under 55, or 30 % of commands retried) and `retried_pct`. For a device the coordinator hears directly it is the coordinator's own reading. For a device behind a relay it comes from the last network-map scan, or is unknown | Directly heard: coordinator telemetry. Behind a relay: a map scan |
 | Carries, `uses` | How many devices hand this device at least half of their messages | `rx.last_hop` |
@@ -276,14 +325,17 @@ pinged: sensors get `rx` (what we heard) and never a round trip. The round trip 
 when Zigbee2MQTT sends, so Home Assistant's own time before that is not in it.
 `rx.n` counts every frame heard from the device, not only state reports.
 
-**Round trips only exist when something is sent, so the extension also probes.** Every
-mains-powered router with no successful round trip in the last 5 minutes (real traffic
+**Round trips only exist when something is sent, so the extension also probes.** When
+background checks are enabled, each eligible mains-powered router with no successful
+round trip in the last 5 minutes (real traffic
 counts) is pinged once, one device at a time, spaced so the whole fleet is covered once
 per interval and never closer than 2 seconds apart; it starts 45 seconds after
 Zigbee2MQTT does. Turn it off with `z2m/latency/config` (`background: false`); the
 choice is kept by the integration and re-sent if Zigbee2MQTT restarts with a different
 one. `z2m/latency/probe` pings one device 1 to 5 times on demand and returns each
-result.
+result. In this branch automatic checks can also be disabled through global,
+profile or device preferences. A disabled automatic check never disables manual
+network/device tests or passive telemetry collection.
 
 **Coordinator telemetry (SMLIGHT ZeroStack, opt-in, off by default).** SMLIGHT's
 ZeroStack firmware (SLZB-MRW10 and other CC26x2/CC2674 coordinators) can report what its
@@ -410,7 +462,8 @@ extension's code and is covered by a test:
 
 - Only an end device (a battery device that sleeps); never a router and never the
   coordinator. Only one device is armed at a time, network-wide.
-- Arming sends nothing. A question goes out only in direct reaction to a message the
+- Arming sends an MQTT control request to the timing extension, but no Zigbee
+  question to the sleeping device. A question goes out only in direct reaction to a message the
   armed device sent by itself (a unicast report or command): not a broadcast, not a
   group message, not Green Power, not an OTA frame, not a reply to a request, and never
   the answer to our own question.
@@ -441,8 +494,10 @@ armed and says whether anything was (`{"cancelled": true|false}`).
 **Flags and notes.** Each device has two lists. `flags` are problems that need a person;
 `notes` are observations that are normal on their own (a healthy mesh alternates between
 equally good relays, and the coordinator reports a route change each time), shown for
-information and never counted as a problem. Both are named in the report and set at these
-thresholds; each needs a minimum number of samples so one slow answer does not cry wolf:
+information and never counted as a problem. The tables below describe the built-in
+defaults. Configurable device criteria and warning exclusions in this branch can
+change the resulting flags and notes; bridge-wide criteria remain separate.
+Sample-based rules require enough evidence before raising a warning:
 
 | Flag | When |
 | --- | --- |
@@ -460,14 +515,17 @@ thresholds; each needs a minimum number of samples so one slow answer does not c
 | `path_varies` | At least 20 frames heard, and no single last router carried 70 % or more of them (heard directly counts as one path) |
 | `far` | The most common hop count is 4 or more, over at least 10 frames; for a device none of whose messages had its hops counted, telemetry on and the route the coordinator keeps to it is 4 hops or longer |
 | `link_retries` | Heard directly, telemetry on: at least 10 commands sent and at least 30 % needed a MAC retry |
-| `weak_signal` | Heard directly, telemetry on: at least 5 acknowledgements, mean acknowledgement signal at or below −85 dBm |
+| `weak_signal` | A directly heard device's signal is at or below −85 dBm or its LQI is below 55; acknowledgement-based RSSI fallback needs at least 5 samples |
 | `behind_weak_relay` | The relay its messages mostly arrive through (at least half) has a weak link; `behind` names it |
 | `dup_repeats` | Telemetry on: at least 30 repeated copies turned away |
 
-Notes are listed in that order.
+Notes are listed in that order. Signal evaluation also uses LQI when available;
+the built-in weak-link boundary is LQI below 55. Rejoins and network-address changes
+come from Zigbee2MQTT's health counters, rather than the stored latency windows.
 
 **Reading it.** `z2m/latency` returns, for a `window` of `1h`, `24h` (default), `7d` or
-`14d`:
+`14d`. The following example shows measurement fields; diagnostic configuration and
+resolved policies are described after it:
 
 ```json
 { "window": "24h", "supported": true, "reason": null, "received_at": 1797400000.1,
@@ -478,7 +536,7 @@ Notes are listed in that order.
              "z2m_to_ha_ms": {"n": 0, "p50": null, "p95": null, "max": null},
              "loop_lag_ms": {"p50": 0.4, "p99": 3.1, "max": 12.0}, "clock": "locked"},
   "devices": {"0x00158d0000000001": {
-    "flags": ["watch"], "notes": ["far"], "via": null,
+    "flags": ["watch", "losing_reports"], "notes": [], "via": null,
     "rt": {"n": 100, "fail": 2, "attempts": 102, "ok_pct": 98.0, "p50": 15.6, "p95": 600.0,
            "max": 700.0, "last": 15.0, "last_at": 1797399995.0, "retried": 3, "probes": 4,
            "errors": {"timeout": 2}, "queue_max": 12.0},
@@ -495,6 +553,15 @@ Notes are listed in that order.
     "wake": {"n": 2, "fail": 1, "p50": 466.0, "max": 801.0, "last": 466.0,
              "last_at": 1797399900.0}}}}
 ```
+
+This branch additionally returns `diagnostics` (global overrides, named profiles,
+device assignments, field descriptions and available warning exclusions) and
+`policies` (resolved settings by IEEE address). Measured device entries carry their
+resolved `policy` too. `z2m/latency/config` accepts a complete `diagnostics` document
+containing `defaults`, `profiles` and `devices`; validation completes before changes
+are applied. Schema metadata from a read response is not part of that write document.
+Automatic-check preferences are sent to the timing extension as `background_default`
+and `background_devices` when diagnostic preferences have been configured.
 
 Per device, with telemetry on, three more blocks (each `null` when there is nothing):
 `zs` `{"n", "sent", "fail", "noack", "aps", "mac": {"0".."3"}, "rssi": {"n", "last",
@@ -524,13 +591,55 @@ hours are UTC-aligned. `z2m/latency/device` (by name or address) returns the sam
 entry for one device plus `series` (`{t, n, fail, p50, p95, max}` per bucket, oldest
 first, empty buckets left out) and `rx_series` (`{t, n, p50, p95, max}`).
 `z2m/latency/subscribe` pushes `{"type": "window", "received_at": …}` each time a new
-summary is merged, so a card can refetch instead of polling. Probing and changing the
+summary is merged, so a card can refetch instead of polling. Diagnostic preference
+changes also push a `{"type": "settings"}` event. Probing and changing the
 setting need an admin; reading does not. Percentiles come from fixed histogram
 buckets (5, 10, 20, 35, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000,
 5000, 10000 ms), interpolated inside a bucket and never past the real maximum seen, so
 they are accurate to within a bucket's width. The one-hour and longer views merge
 windows; the bridge event-loop figures are a time-weighted average of each window's
 own p50 and p99, with the true maximum.
+
+## Diagnostic settings and profiles
+
+Available in this branch under **Diagnostics → settings cog → Thresholds and
+profiles**, and under **Diagnostic settings for this device** in a device pane/page.
+
+Settings inherit in this order:
+
+1. Built-in diagnostic defaults.
+2. Global overrides.
+3. The assigned profile.
+4. Individual device overrides.
+
+Six editable profiles are supplied: dedicated routers, smart plugs, lights, motion
+and presence sensors, temperature sensors, and thermostats. They initially inherit
+all defaults. Custom profiles can be created, renamed, assigned to several devices,
+and deleted. Assignments use IEEE addresses, so changing a device name keeps them.
+Deleting a profile returns its assignments to global defaults and retains device
+overrides. Resetting a device's values clears its overrides and keeps its profile.
+
+Configurable criteria include typical/p95 response times, command/coordinator retry
+percentages, failed-command percentages, lost-report percentage, minimum RSSI/LQI,
+hop limit, minimum sample count, route changes per hour and rejoins per health window.
+Empty numeric fields inherit. A profile or device can also override automatic
+background checks and the list of excluded warnings. The existing background-check
+switch remains the network-wide master switch.
+
+To set a warning-exclusion list explicitly, turn off **Inherit warning exclusions**.
+An empty explicit list enables all warnings. Exclusions change evaluation, not the
+underlying measurements: statistics and raw history remain available. Historical
+cells are re-evaluated with the current settings; previous configuration versions
+are not recorded. Rejoin counters retain Zigbee2MQTT's health-window scope.
+
+Preferences are persisted in Home Assistant. The panel, relay diagnostics, historical
+cells, network map and dashboard map card consume the effective settings. Manual
+tests remain available when a device is excluded from automatic probing. Battery
+wake-up tests retain their separate behavior.
+
+See [DIAGNOSTIC_PROFILES.md](DIAGNOSTIC_PROFILES.md) for installation and manual
+acceptance checks. These branch features have software coverage; live radio behavior
+still needs validation in the target installation.
 
 ## Contributed device fixes (`contrib/`)
 
@@ -585,11 +694,13 @@ out — that is a mesh problem (put a router near it), not this one.
 
 ## Design notes
 
-**No polling.** Zigbee2MQTT publishes `bridge/info`, `bridge/devices`, `bridge/groups`
+**Push inventory and state.** Zigbee2MQTT publishes `bridge/info`, `bridge/devices`, `bridge/groups`
 and `bridge/state` as *retained* MQTT topics, so a fresh subscription is handed the
 current picture immediately, and every later change arrives as a push. The coordinator
 is a mirror of those topics — there is no request/response polling loop, and it
-recovers by itself when Zigbee2MQTT restarts.
+recovers by itself when Zigbee2MQTT restarts. Automatic diagnostic probes and
+coordinator telemetry are separate scheduled activities, controlled by their settings;
+opening a device list does not initiate a round of device polling.
 
 **The browser never speaks MQTT.** The panel calls WebSocket commands, which is how
 the built-in `zwave_js` panel talks to its integration:
@@ -605,11 +716,17 @@ the built-in `zwave_js` panel talks to its integration:
 | `z2m/networkmap/scan` | Runs a scan and pushes it out device by device as it happens |
 | `z2m/permit_join` | Open/close joining, network-wide or through one router |
 | `z2m/device/rename`, `/options`, `/configure`, `/interview`, `/remove` | Device management |
-| `z2m/ota/check` | Firmware check |
+| `z2m/ota/check`, `/update`, `/abort`, `/schedule`, `/unschedule`, `/subscribe` | Firmware checks, actions and pushed progress |
+| `z2m/device/binds`, `z2m/binds/overview`, `z2m/device/clusters`, `/bind`, `/unbind` | Bindings, reporting inventory and endpoint/cluster information |
+| `z2m/device/configure_reporting` | Attribute reporting configuration (API) |
+| `z2m/scenes`, `z2m/scene/store`, `/recall`, `/remove`, `/remove_all` | Device/group scene operations (API) |
+| `z2m/touchlink/scan`, `/identify`, `/factory_reset` | Touchlink operations (API) |
+| `z2m/energy_scan/run`, `/status`, `/list`, `/delete` | Coordinator channel energy scans and saved results |
+| `z2m/logs`, `z2m/logs/subscribe`, `z2m/log_level` | Log history, live updates and log-level control |
 | `z2m/health_check`, `z2m/backup`, `z2m/restart` | Bridge actions |
 | `z2m/latency`, `z2m/latency/device` | Response-time and delivery report for all devices, or one device with its history |
-| `z2m/latency/subscribe` | Pushed whenever a new response-time summary arrives |
-| `z2m/latency/probe`, `z2m/latency/config` | Ping one device now; turn background probing and coordinator telemetry on or off (`background`, `zs_telemetry`, `topo_interval`, any of them) |
+| `z2m/latency/subscribe` | Pushed when a summary arrives or diagnostic preferences change |
+| `z2m/latency/probe`, `z2m/latency/config` | Probe one device; configure background checks, coordinator telemetry and diagnostic policies (`background`, `zs_telemetry`, `topo_interval`, `diagnostics`) |
 | `z2m/latency/wake_test`, `z2m/latency/wake_cancel` | Test how a battery device answers when it wakes up (a subscription: armed, one event per question, done); cancel it |
 
 All writes require an admin user. That includes `z2m/latency/probe`, `z2m/latency/config` and the wake-up test (`z2m/latency/wake_test`, `z2m/latency/wake_cancel`); reading response times does not.
@@ -701,18 +818,21 @@ page says it is *Waiting for Zigbee2MQTT*.
 
 ## Tests
 
-The Python tests run on Home Assistant's own test harness (`pytest-homeassistant`),
-which is versioned like Home Assistant, so the pinned copy in `requirements_test.txt`
-tests one specific release:
+The Python tests use `pytest-homeassistant`, pinned in `requirements_test.txt` to
+Home Assistant **2026.11.0**. Use **Python 3.14** for that harness and **Node.js 22**
+for the JavaScript suites, matching the workflow configuration:
 
 ```sh
-pip install -r requirements_test.txt
-pytest
+python3.14 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements_test.txt
+python -m pytest --timeout=120
 ```
 
-They load the integration from this repository against Home Assistant's real MQTT
-component, frontend and registries, and cover the config flow, setup and unload, the
-`Zigbee` label, the naming repair, and every websocket command the panel sends. A test
+They load the integration from this repository against Home Assistant's MQTT
+component with mocked broker/client traffic, frontend and registries. They cover the
+config flow, setup and unload, the `Zigbee` label, the naming repair, and every
+websocket command the panel sends. A test
 also fails when Home Assistant reports that the integration used something it is
 retiring, because that report is only a log line until the release that removes it.
 
@@ -753,10 +873,19 @@ Responsiveness section sharing the pane. `map.test.mjs` covers the measured path
 (widths, the lighter *arrives through* edge, overriding a scan's parent), the marks, the
 relay size, and drawing before any scan exists.
 
-CI runs the Python tests against the newest stable and the newest beta Home Assistant on
-every push and every Monday (the *HA compatibility* workflow), so a Home Assistant
-release that breaks this shows up about a week before it ships. It also runs Home
-Assistant's `hassfest`, HACS validation and the checks above.
+The diagnostic-policy tests cover inheritance, validation, individual thresholds,
+warning exclusions, persistence, untouched raw history and WebSocket round trips.
+Panel tests exercise profile creation, assignment, deletion and device reset. Map and
+timing tests cover policy updates and per-device automatic-probe eligibility while
+manual tests remain available. Focus-exception regressions cover manual device,
+network and battery wake-up tests.
+
+The `Validate` workflow runs `hassfest`, HACS validation, JavaScript syntax checks,
+the three JavaScript suites and naming checks. The separate `HA compatibility`
+workflow runs Python tests against the stable and beta/RC test harnesses resolved at
+run time. Both workflows run on pushes, pull requests, manual dispatch and a weekly
+schedule. These are software checks, not a guarantee of compatibility with every
+adapter, firmware or physical device.
 
 ## Adding a device
 
@@ -807,11 +936,19 @@ Normal deletion tells each member to leave the group first. Force deletion is of
 separately and says what it leaves behind: the group disappears locally while the
 devices stay programmed with its address.
 
-## Not implemented
+## Scope and limitations
 
-Honest list, so you know what you would be adding: OTA update progress UI, binding and
-reporting configuration, scene management, touchlink, and Zigbee2MQTT's own settings
-editor. Device *settings* are covered; bridge *configuration* is not.
+- Zigbee2MQTT remains responsible for the network, converters and device support.
+  This integration does not add support for a device Zigbee2MQTT cannot operate.
+- The panel has no dedicated scene or Touchlink editor. Their WebSocket commands
+  are implemented, as is attribute-level reporting configuration; reporting inventory
+  and binding removal are available in the panel.
+- Options expose log level, joining and restart controls; there is no full editor for
+  Zigbee2MQTT's configuration file. Device settings are generated from its schemas.
+- Timing, hop, sequence and coordinator measurements depend on adapter/firmware
+  capabilities. Unavailable measurements are shown as unavailable, not zero.
+- Custom diagnostic preferences in this branch have automated coverage and still
+  require the physical-network checks described in [the testing guide](DIAGNOSTIC_PROFILES.md).
 
 ## License
 
