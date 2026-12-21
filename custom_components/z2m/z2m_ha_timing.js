@@ -1956,6 +1956,17 @@ export default class Z2MHomeAssistantTiming {
             if (typeof request.topo_interval !== "number" || !Number.isFinite(request.topo_interval)) return { error: "topo_interval must be a number of seconds" };
             next.topo_interval = Math.min(MAX_INTERVAL_S, Math.max(MIN_INTERVAL_S, Math.round(request.topo_interval)));
         }
+        if (request.background_default !== undefined) {
+            if (typeof request.background_default !== "boolean") return { error: "Invalid background default" };
+            next.background_default = request.background_default;
+        }
+        if (request.background_devices !== undefined) {
+            const devices = request.background_devices;
+            if (!isObject(devices) || Object.entries(devices).some(([ieee, on]) => !/^0x[0-9a-f]{16}$/.test(ieee) || typeof on !== "boolean")) {
+                return { error: "Invalid per-device background preferences" };
+            }
+            next.background_devices = { ...devices };
+        }
         const before = this.#config;
         this.#config = next;
         if (next.zs_telemetry && !before.zs_telemetry) this.#zsSchedule(this.#zsStartDelayMs);
@@ -2074,11 +2085,15 @@ export default class Z2MHomeAssistantTiming {
         return { ok: false, error: outcome.bucket ?? "other", message: outcome.message ?? "the device sent no reply" };
     }
 
+    #backgroundAllowed(device) {
+        return this.#config.background_devices?.[device.ieeeAddr] ?? this.#config.background_default ?? true;
+    }
+
     #probeSpacing() {
         let eligible = 0;
         try {
             for (const device of this.#zigbee.devicesIterator()) {
-                if (this.#eligible(device)) eligible++;
+                if (this.#eligible(device) && this.#backgroundAllowed(device)) eligible++;
             }
         } catch (error) {
             this.#fault(error);
@@ -2094,7 +2109,7 @@ export default class Z2MHomeAssistantTiming {
         let best = null;
         let bestAge = -Infinity;
         for (const device of this.#zigbee.devicesIterator()) {
-            if (!this.#eligible(device)) continue;
+            if (!this.#eligible(device) || !this.#backgroundAllowed(device)) continue;
             const l = this.#last.get(device.ieeeAddr);
             const age = l === undefined ? Infinity : now - Math.max(l.okAt, l.probeAt);
             if (age >= due && age > bestAge) {

@@ -288,9 +288,10 @@ const {
   NARROW_PX,
   ROUTER_MAX_R,
   Z2MNetworkMap,
+  Z2MMapCard,
 } = new Function(
   `${src}\nreturn { Graph, Simulation, assignHomes, classifyPairs, pairKey, linkTone,
-    hopCost, lqiBand, labelText, NODE_CLEARANCE, NARROW_PX, ROUTER_MAX_R, Z2MNetworkMap };`
+    hopCost, lqiBand, labelText, NODE_CLEARANCE, NARROW_PX, ROUTER_MAX_R, Z2MNetworkMap, Z2MMapCard };`
 )();
 
 let failures = 0;
@@ -610,6 +611,9 @@ const link = (source, target, lqi, relationship, extra = {}) => ({
 
   // The drawn tones are coarser on purpose, but must agree with the bands about
   // what is weak and what is unmeasured.
+  check('a device LQI threshold is used by map edges', linkTone(70, { min_lqi: 80 }) === 'weak');
+  check('an excluded signal warning keeps the measured value but suppresses weak tone',
+    linkTone(20, { min_lqi: 80, excluded_warnings: ['weak_signal'] }) !== 'weak');
   check('unmeasured LQI draws as unknown, never as weak', linkTone(null) === 'unknown');
   check('a weak link draws saturated', linkTone(20) === 'weak');
   check('an ordinary link draws calm', linkTone(90) === 'mid' && linkTone(200) === 'strong');
@@ -1655,6 +1659,36 @@ const runScan = (el, { pumpBetween = 30 } = {}) => {
       return e.mesh === null && !e._graph;
     })());
   }
+}
+
+console.log('=== dashboard card: shared diagnostic preferences ===');
+{
+  const E1 = '0x0000000000000002';
+  const card = new Z2MMapCard();
+  card.setConfig({});
+  let notify;
+  let stopped = 0;
+  const calls = [];
+  let report = { policies: { [E1]: { min_lqi: 80 } }, devices: {
+    [E1]: { flags: ['slow'], notes: [], link: { weak: false, bars: 2, to: 'coordinator' } },
+  } };
+  const hass = {
+    callWS: async (msg) => { calls.push(msg); return msg.type === 'z2m/latency' ? report : { generated: 1 }; },
+    connection: { subscribeMessage: (cb) => { notify = cb; return Promise.resolve(() => { stopped += 1; }); } },
+  };
+  card.hass = hass;
+  await Promise.resolve();
+  await Promise.resolve();
+  check('the dashboard card reads device policies and diagnostic status',
+    card._map.mesh.devices[E1].policy.min_lqi === 80 && card._map.mesh.devices[E1].status === 'attn');
+  report = { policies: { [E1]: { min_lqi: 10 } }, devices: { [E1]: { flags: [], notes: [] } } };
+  await notify();
+  check('configuration updates reach the dashboard card through its feed',
+    card._map.mesh.devices[E1].policy.min_lqi === 10 && card._map.mesh.devices[E1].status === 'ok');
+  check('reading policies never requests a probe or map scan', calls.every((m) => ['z2m/latency', 'z2m/networkmap'].includes(m.type) && !m.force));
+  card.disconnectedCallback();
+  await Promise.resolve();
+  check('leaving the dashboard releases the diagnostic subscription', stopped === 1);
 }
 
 console.log(failures ? `\n${failures} CHECK(S) FAILED` : '\nALL CHECKS PASSED');

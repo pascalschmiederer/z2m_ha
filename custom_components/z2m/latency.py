@@ -61,6 +61,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
+from . import diagnostic_policy as policy
+
 from .const import (
     DOMAIN,
     LATENCY_BARS_LQI,
@@ -487,7 +489,7 @@ def _merge_route(into: dict[str, Any], add: dict[str, Any]) -> None:
         into["at"] = add["at"]
 
 
-def _reports_view(rx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+def _reports_view(rx: dict[str, Any], settings: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, bool]:
     """`rx.reports` and whether the device is `losing_reports`.
 
     The frames counted are those that followed the one before (`ok`), repeats, gap
@@ -511,7 +513,9 @@ def _reports_view(rx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
         "repeats": repeat,
         "reliable": reliable,
     }
-    losing = reliable and missed >= LATENCY_LOSING_MIN_MISSED and pct >= LATENCY_LOSING_MIN_PCT
+    losing = reliable and missed >= LATENCY_LOSING_MIN_MISSED and pct >= (settings["lost_pct"] if settings else LATENCY_LOSING_MIN_PCT)
+    if settings and (counted < settings["min_samples"] or "losing_reports" in settings["excluded_warnings"]):
+        losing = False
     return reports, losing
 
 
@@ -557,11 +561,13 @@ def _headline(entry: dict[str, Any]) -> dict[str, float | None]:
     return out
 
 
-def _cell_char(entry: dict[str, Any] | None) -> str:
+def _cell_char(entry: dict[str, Any] | None, settings: dict[str, Any] | None = None) -> str:
     """One timeline character for one device in one cell: `.` nothing heard, `o` ordinary, `x` trouble.
 
     Trouble is the flags' own rules (same constants) judged on this cell alone.
     """
+    settings = settings or policy.resolve(policy.initial(), None)
+    excluded = settings["excluded_warnings"]
     if entry is None:
         return "."
     heard = trouble = False
@@ -570,15 +576,22 @@ def _cell_char(entry: dict[str, Any] | None) -> str:
         n, fail = rt["n"], rt["fail"]
         heard = bool(n or fail or rt.get("probes"))
         attempts = n + fail
-        if attempts >= LATENCY_TIMELINE_MIN_SAMPLES and fail / attempts >= LATENCY_UNRELIABLE_FAIL_RATIO:
+        failing = attempts >= policy.minimum(settings, LATENCY_FAILING_MIN_ATTEMPTS) and fail / attempts >= settings["failing_pct"] / 100
+        unreliable = bool(attempts) and not failing and (
+            fail / attempts >= settings["failed_pct"] / 100
+            or rt["retried"] / attempts >= settings["retry_pct"] / 100
+        )
+        if attempts >= policy.minimum(settings, LATENCY_TIMELINE_MIN_SAMPLES) and (
+            (failing and "failing" not in excluded) or (unreliable and "unreliable" not in excluded)
+        ):
             trouble = True
-        elif n >= LATENCY_TIMELINE_MIN_SAMPLES and (
-            percentile(rt["h"], 0.5, rt["max"]) >= LATENCY_SLOW_P50_MS
-            or percentile(rt["h"], 0.95, rt["max"]) >= LATENCY_SLOW_P95_MS
+        elif n >= policy.minimum(settings, LATENCY_TIMELINE_MIN_SAMPLES) and "slow" not in excluded and (
+            percentile(rt["h"], 0.5, rt["max"]) >= settings["response_ms"]
+            or percentile(rt["h"], 0.95, rt["max"]) >= settings["response_p95_ms"]
         ):
             trouble = True
     if rx is not None:
-        reports, losing = _reports_view(rx)
+        reports, losing = _reports_view(rx, settings)
         heard = heard or bool(rx["n"]) or reports is not None
         trouble = trouble or losing
     return "x" if trouble else "o" if heard else "."
@@ -884,6 +897,7 @@ class Z2MLatency:
         # Latest relay list per device: {ieee: {"relays", "hops", "at"}}.
         self.routes: dict[str, dict[str, Any]] = {}
         self.config: dict[str, Any] = dict(LATENCY_CONFIG_DEFAULT)
+        self.diagnostics = policy.initial()
         self.caps: dict[str, Any] | None = None
         self.clock_state = "unavailable"
         self.received_at: float | None = None
@@ -917,6 +931,12 @@ class Z2MLatency:
             for key, bucket in (data.get("daily") or {}).items():
                 self.daily[int(key)] = bucket
             self.routes = dict(data.get("routes") or {})
+            try:
+                self.diagnostics = policy.validate(data.get("diagnostics", policy.initial()))
+            except ValueError:
+                _LOGGER.warning("Ignoring invalid saved diagnostic preferences")
+            if self.diagnostics != policy.initial() or "background_default" in (data.get("config") or {}):
+                self._policy_probe_config()
             config = data.get("config")
             if isinstance(config, dict) and isinstance(config.get("background"), bool):
                 self.config["background"] = config["background"]
@@ -962,6 +982,7 @@ class Z2MLatency:
             "daily": {str(k): v for k, v in self.daily.items()},
             "routes": self.routes,
             "config": self.config,
+            "diagnostics": self.diagnostics,
             "caps": self.caps,
             "received_at": self.received_at,
         }
@@ -1261,18 +1282,34 @@ class Z2MLatency:
         background: bool | None = None,
         zs_telemetry: bool | None = None,
         topo_interval: int | None = None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Store the preferences (probing, coordinator telemetry) and push them to the extension."""
+        if diagnostics is not None:
+            try:
+                checked = policy.validate(diagnostics)
+            except ValueError as err:
+                raise LatencyError(str(err)) from err
+            self.diagnostics = checked
+            self._policy_probe_config()
         changes = {"background": background, "zs_telemetry": zs_telemetry, "topo_interval": topo_interval}
         self.config = {**self.config, **{k: v for k, v in changes.items() if v is not None}}
         self._schedule_save()
+        if diagnostics is not None:
+            async_dispatcher_send(self.hass, SIGNAL_LATENCY, {"type": "settings"})
         if self.status()[0]:
             try:
                 await self._request({"action": "config", **self.config}, LATENCY_CONFIG_TIMEOUT)
             except LatencyError as err:
                 # Stored; the next window's echo mismatch re-sends it.
                 _LOGGER.debug("Could not apply the probing preference yet: %s", err)
-        return {"config": dict(self.config)}
+        return {"config": dict(self.config), **({"diagnostics": policy.describe(self.diagnostics)} if diagnostics is not None else {})}
+
+    def _policy_probe_config(self) -> None:
+        self.config["background_default"] = policy.resolve(self.diagnostics, None)["background"]
+        self.config["background_devices"] = {
+            ieee: policy.resolve(self.diagnostics, ieee)["background"] for ieee in self.diagnostics["devices"]
+        }
 
     @callback
     def _sync_config(self, echo: Any, now: float) -> None:
@@ -1282,7 +1319,9 @@ class Z2MLatency:
         # A copy of the extension from before coordinator telemetry does not echo the last two:
         # nothing to compare then, or it would be asked every 30 seconds for ever.
         if (
-            echo.get("background") == self.config["background"]
+            echo.get("background_default", True) == self.config.get("background_default", True)
+            and echo.get("background_devices", {}) == self.config.get("background_devices", {})
+            and echo.get("background") == self.config["background"]
             and echo.get("interval") == self.config["interval"]
             and echo.get("zs_telemetry", self.config["zs_telemetry"]) == self.config["zs_telemetry"]
             and echo.get("topo_interval", self.config["topo_interval"]) == self.config["topo_interval"]
@@ -1356,7 +1395,7 @@ class Z2MLatency:
         for i, bucket in enumerate(cells):
             devs = bucket["dev"] if bucket is not None else {}
             for ieee in ieees:
-                char = _cell_char(devs.get(ieee))
+                char = _cell_char(devs.get(ieee), policy.resolve(self.diagnostics, ieee))
                 chars[ieee].append(char)
                 if char == "x":
                     trouble[i] += 1
@@ -1394,6 +1433,8 @@ class Z2MLatency:
             "received_at": self.received_at,
             "caps": self.caps,
             "config": dict(self.config),
+            "diagnostics": policy.describe(self.diagnostics),
+            "policies": {d["ieee_address"]: policy.resolve(self.diagnostics, d["ieee_address"]) for d in self._get_devices()},
             "bridge": self._empty_bridge(),
             "devices": {},
             "timeline": None,
@@ -1503,6 +1544,12 @@ class Z2MLatency:
             if isinstance(link, dict) and isinstance(link.get("lqi"), (int, float))
         }
         views = {ieee: self._device_view(ieee, entry, hours, rows) for ieee, entry in merged["dev"].items()}
+        for view in views.values():
+            excluded = view["policy"]["excluded_warnings"]
+            view["flags"] = [f for f in view["flags"] if f not in excluded]
+            view["notes"] = [f for f in view["notes"] if f not in excluded]
+            if view["link"] and {"weak_signal", "link_retries"}.issubset(excluded):
+                view["link"]["weak"] = False
         # Who relies on whom, and who sits behind a relay whose own link is weak: both
         # need every device's link, so this is a pass over all of them.
         uses: dict[str, int] = {}
@@ -1530,6 +1577,12 @@ class Z2MLatency:
                 view["via"] = relay
                 view["flags"].append("slow_route")
         for view in views.values():
+            excluded = view["policy"]["excluded_warnings"]
+            view["flags"] = [f for f in view["flags"] if f not in excluded]
+            view["notes"] = [f for f in view["notes"] if f not in excluded]
+            if view["policy"].get("signal_unrated"):
+                view["flags"].clear()
+                view["notes"].clear()
             view["flags"].sort(key=DEVICE_FLAGS.index)
         return views if only is None else {i: v for i, v in views.items() if i == only}
 
@@ -1556,6 +1609,7 @@ class Z2MLatency:
     def _device_view(
         self, ieee: str, entry: dict[str, Any], hours: float, rows: dict[tuple[str, str], float]
     ) -> dict[str, Any]:
+        settings = policy.resolve(self.diagnostics, ieee)
         flags: list[str] = []
         notes: list[str] = []
         rt_out = rx_out = route_out = wake_out = zs_out = topo_out = dup_out = hops_out = last_hop_out = None
@@ -1591,21 +1645,21 @@ class Z2MLatency:
                 "errors": dict(rt["errors"]),
                 "queue_max": _r1(rt["queue_max"]),
             }
-            slow = n >= LATENCY_MIN_SAMPLES and (
-                p50 >= LATENCY_SLOW_P50_MS or p95 >= LATENCY_SLOW_P95_MS
+            slow = n >= settings["min_samples"] and (
+                p50 >= settings["response_ms"] or p95 >= settings["response_p95_ms"]
             )
             watch = (
                 not slow
-                and n >= LATENCY_MIN_SAMPLES
-                and (p50 >= LATENCY_WATCH_P50_MS or p95 >= LATENCY_WATCH_P95_MS)
+                and n >= settings["min_samples"]
+                and (p50 >= settings["watch_ms"] or p95 >= settings["watch_p95_ms"])
             )
-            failing = attempts >= LATENCY_FAILING_MIN_ATTEMPTS and fail / attempts >= LATENCY_FAILING_RATIO
+            failing = attempts >= policy.minimum(settings, LATENCY_FAILING_MIN_ATTEMPTS) and fail / attempts >= settings["failing_pct"] / 100
             unreliable = (
                 not failing
-                and attempts >= LATENCY_UNRELIABLE_MIN_ATTEMPTS
+                and attempts >= policy.minimum(settings, LATENCY_UNRELIABLE_MIN_ATTEMPTS)
                 and (
-                    fail / attempts >= LATENCY_UNRELIABLE_FAIL_RATIO
-                    or rt["retried"] / attempts >= LATENCY_UNRELIABLE_RETRY_RATIO
+                    fail / attempts >= settings["failed_pct"] / 100
+                    or rt["retried"] / attempts >= settings["retry_pct"] / 100
                 )
             )
             for name, on in (("slow", slow), ("watch", watch), ("failing", failing), ("unreliable", unreliable)):
@@ -1617,7 +1671,7 @@ class Z2MLatency:
             transport, proc = rx["tr"], rx["proc"]
             tr_n, proc_n = sum(transport["h"].values()), sum(proc["h"].values())
             hops_out, last_hop_out = _hops_view(rx)
-            reports, losing = _reports_view(rx)
+            reports, losing = _reports_view(rx, settings)
             rx_out = {
                 "n": rx["n"],
                 "lqi": rx["lqi"],
@@ -1636,8 +1690,8 @@ class Z2MLatency:
                 flags.append("held_back")
             if (
                 hops_out is not None
-                and hops_out["typical"] >= LATENCY_FAR_HOPS
-                and sum(hops_out["dist"].values()) >= LATENCY_FAR_MIN_SAMPLES
+                and hops_out["typical"] >= settings["max_hops"]
+                and sum(hops_out["dist"].values()) >= policy.minimum(settings, LATENCY_FAR_MIN_SAMPLES)
             ):
                 notes.append("far")
             if last_hop_out is not None:
@@ -1661,12 +1715,12 @@ class Z2MLatency:
                 "at": known["at"] if known else merged_route["at"],
             }
             events = max(merged_route["changes"], merged_route["discoveries"])
-            if events >= LATENCY_ROUTE_EVENTS_MIN and events / hours >= LATENCY_ROUTE_EVENTS_PER_HOUR:
+            if events >= policy.minimum(settings, LATENCY_ROUTE_EVENTS_MIN) and events / hours >= settings["route_changes"]:
                 notes.append("route_unstable")
 
         # A device none of whose messages had its hops counted is still far when the
         # coordinator's own route to it is that long.
-        if hops_out is None and topo_hops is not None and topo_hops >= LATENCY_FAR_HOPS:
+        if hops_out is None and topo_hops is not None and topo_hops >= settings["max_hops"]:
             notes.append("far")
 
         # First-hop delivery of the commands sent to it, and repeats the coordinator rejected.
@@ -1677,7 +1731,7 @@ class Z2MLatency:
             retried = sum(zs["mac"].get(k, 0) for k in ("1", "2", "3"))
             rssi_n = zs["rssi_n"]
             mean = zs["rssi_sum"] / rssi_n if rssi_n else None
-            if mean is not None and rssi_n >= LATENCY_ZS_RSSI_MIN_SAMPLES:
+            if mean is not None and rssi_n >= policy.minimum(settings, LATENCY_ZS_RSSI_MIN_SAMPLES):
                 zs_rssi = mean
             zs_out = {
                 "n": zs["n"],
@@ -1724,11 +1778,11 @@ class Z2MLatency:
             if rssi is None and zs_rssi is not None:
                 rssi = round(zs_rssi, 1)
             retried_pct = zs_out["retried_pct"] if zs_out else None
-            retries = zs_out is not None and zs_out["sent"] >= LATENCY_ZS_MIN_SENT and (
-                zs_out["retried"] / zs_out["sent"] >= LATENCY_ZS_RETRY_RATIO
+            retries = zs_out is not None and zs_out["sent"] >= policy.minimum(settings, LATENCY_ZS_MIN_SENT) and (
+                zs_out["retried"] / zs_out["sent"] >= settings["link_retry_pct"] / 100
             )
-            weak_signal = (rssi is not None and rssi <= LATENCY_ZS_WEAK_RSSI) or (
-                lqi is not None and lqi < LATENCY_LINK_WEAK_LQI
+            weak_signal = (rssi is not None and rssi <= settings["min_rssi"]) or (
+                lqi is not None and lqi < settings["min_lqi"]
             )
             known = rssi is not None or lqi is not None or retried_pct is not None
             if known or hops_out is not None or last_hop_out:
@@ -1737,7 +1791,7 @@ class Z2MLatency:
                     "rssi": rssi,
                     "lqi": lqi,
                     "bars": _bars(rssi, lqi),
-                    "weak": weak_signal or retries,
+                    "weak": (weak_signal and "weak_signal" not in settings["excluded_warnings"]) or (retries and "link_retries" not in settings["excluded_warnings"]),
                     "retried_pct": retried_pct,
                     "source": "coordinator" if known else None,
                 }
@@ -1754,15 +1808,26 @@ class Z2MLatency:
                 "rssi": None,
                 "lqi": None if lqi is None else int(lqi),
                 "bars": None if lqi is None else _bars(None, lqi),
-                "weak": lqi is not None and lqi < LATENCY_LINK_WEAK_LQI,
+                "weak": lqi is not None and lqi < settings["min_lqi"] and "weak_signal" not in settings["excluded_warnings"],
                 "retried_pct": None,
                 "source": None if lqi is None else "scan",
             }
 
+        evidence = max(
+            ((rt_out or {}).get("attempts") or 0), ((rx_out or {}).get("n") or 0),
+            ((zs_out or {}).get("n") or 0),
+            ((route_out or {}).get("changes") or 0), ((route_out or {}).get("discoveries") or 0),
+        )
+        settings["signal_unrated"] = bool(settings.get("custom_min_samples") and evidence < settings["min_samples"])
+        if settings["signal_unrated"]:
+            flags.clear()
+            notes.clear()
+            if link:
+                link["weak"] = False
         flags.sort(key=DEVICE_FLAGS.index)
         notes.sort(key=DEVICE_NOTES.index)
         return {
             "flags": flags, "notes": notes, "via": None, "rt": rt_out, "rx": rx_out, "route": route_out,
             "wake": wake_out, "zs": zs_out, "topo": topo_out, "dup": dup_out,
-            "base": None, "link": link, "uses": 0, "behind": None, "_relay": relay,
+            "policy": settings, "base": None, "link": link, "uses": 0, "behind": None, "_relay": relay,
         }

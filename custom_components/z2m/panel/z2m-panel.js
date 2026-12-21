@@ -9335,6 +9335,103 @@ class Z2MPanel extends HTMLElement {
 
   /* ---- settings (the cog) */
 
+  _policyControls(ieee = null) {
+    const cfg = this._lat.data && this._lat.data.diagnostics;
+    if (!cfg) return '';
+    const target = ieee || this._policyTarget || 'defaults';
+    const device = ieee ? cfg.devices[ieee] || {} : null;
+    const profile = !ieee && cfg.profiles[target];
+    const settings = device ? device.settings || {} : profile ? profile.settings : target === 'defaults' ? cfg.defaults : {};
+    const key = `policy:${target}`;
+    const options = Object.entries(cfg.profiles).map(([value, p]) => ({ value, label: p.name }));
+    if (!ieee) {
+      const picker = this._formSpec('policy:target', () => ({ data: { target }, schema: [], changed: (data) => {
+        this._policyTarget = data.target;
+        this._diagLayerPaint();
+      } }));
+      picker.schema = [{ name: 'target', selector: { select: { options: [
+        { value: 'defaults', label: 'Global defaults' }, ...options, { value: 'new', label: 'Create a profile' },
+      ] } } }];
+      picker.data.target = target;
+      picker.label = () => 'Edit diagnostic settings';
+    }
+    const spec = this._formSpec(key, () => ({ data: {
+      ...settings, background: settings.background === undefined ? 'inherit' : settings.background ? 'on' : 'off',
+      inherit_warnings: settings.excluded_warnings === undefined,
+      excluded_warnings: settings.excluded_warnings || [],
+      ...(device ? { profile: device.profile || 'none' } : target === 'defaults' ? {} : {
+        profile_name: profile ? profile.name : '',
+        assigned_devices: Object.entries(cfg.devices).filter(([, d]) => d.profile === target).map(([id]) => id),
+      }),
+    }, schema: [] }));
+    const base = { ...Object.fromEntries(Object.entries(cfg.fields).map(([k, f]) => [k, f.default])),
+      background: true, ...cfg.defaults, ...(device && cfg.profiles[spec.data.profile] ? cfg.profiles[spec.data.profile].settings : {}) };
+    spec.schema = [
+      ...(device ? [{ name: 'profile', selector: { select: { options: [{ value: 'none', label: 'Global defaults' }, ...options] } } }]
+        : target === 'defaults' ? [] : [
+          { name: 'profile_name', required: true, selector: { text: {} } },
+          { name: 'assigned_devices', selector: { select: { multiple: true, options: this._devices.filter((d) => d.type !== 'Coordinator').map((d) => ({ value: d.ieee_address, label: d.friendly_name || d.ieee_address })) } } },
+        ]),
+      ...Object.entries(cfg.fields).map(([name, f]) => ({ name, selector: { number: { min: f.min, max: f.max, mode: 'box', step: ['min_samples', 'max_hops', 'rejoins', 'route_changes', 'min_lqi'].includes(name) ? 1 : 0.1 } } })),
+      { name: 'background', selector: { select: { options: [{ value: 'inherit', label: 'Inherit' }, { value: 'on', label: 'Enabled' }, { value: 'off', label: 'Disabled' }] } } },
+      { name: 'inherit_warnings', selector: { boolean: {} } },
+      { name: 'excluded_warnings', selector: { select: { multiple: true, options: cfg.warnings.map((value) => ({ value, label: value.replaceAll('_', ' ') })) } } },
+    ];
+    spec.label = (field) => cfg.fields[field.name]?.label || ({ profile: 'Diagnostic profile', profile_name: 'Profile name', assigned_devices: 'Assign this profile to devices', background: 'Automatic background checks', inherit_warnings: 'Inherit warning exclusions', excluded_warnings: 'Warnings to exclude' }[field.name]);
+    spec.helper = (field) => cfg.fields[field.name] ? `Leave empty to inherit (${base[field.name]}).` : undefined;
+    return `<details class="dg-sec" data-latfold="policy-${esc(target)}"${this._lat.open[`policy-${target}`] ? ' open' : ''}><summary>${ieee ? 'Diagnostic settings for this device' : 'Thresholds and profiles'}</summary>
+      <p class="note">Empty values inherit global defaults or the selected profile. Warning exclusions affect evaluation only; measurements and history are retained. Background preferences apply to automatic checks; manual tests remain available.</p>
+      ${!ieee ? '<ha-form data-form="policy:target"></ha-form>' : ''}<ha-form data-form="${esc(key)}"></ha-form>
+      ${this._policyError ? `<ha-alert alert-type="error">${esc(this._policyError)}</ha-alert>` : ''}
+      <ha-button data-act="policysave" data-policy="${esc(target)}"${this._policyBusy ? ' disabled' : ''}>Save diagnostic settings</ha-button>
+      <ha-button data-act="policyreset" data-policy="${esc(target)}"${this._policyBusy ? ' disabled' : ''}>Reset to inherited values</ha-button>
+      ${profile ? `<ha-button data-act="policydelete" data-policy="${esc(target)}"${this._policyBusy ? ' disabled' : ''}>Delete profile</ha-button>` : ''}</details>`;
+  }
+
+  async _policySave(target, action) {
+    if (this._policyBusy) return;
+    const cfg = this._lat.data && this._lat.data.diagnostics;
+    if (!cfg) return;
+    const next = JSON.parse(JSON.stringify({ defaults: cfg.defaults, profiles: cfg.profiles, devices: cfg.devices }));
+    const data = this._forms[`policy:${target}`].data;
+    const settings = {};
+    Object.keys(cfg.fields).forEach((key) => {
+      if (data[key] !== undefined && data[key] !== null && data[key] !== '') settings[key] = data[key];
+    });
+    if (data.background !== 'inherit') settings.background = data.background === 'on';
+    if (!data.inherit_warnings) settings.excluded_warnings = data.excluded_warnings || [];
+    if (action === 'policyreset') Object.keys(settings).forEach((k) => delete settings[k]);
+    if (target.startsWith('0x')) next.devices[target] = { profile: data.profile === 'none' ? null : data.profile, settings };
+    else if (target === 'defaults') next.defaults = settings;
+    else if (action === 'policydelete') {
+      delete next.profiles[target];
+      Object.values(next.devices).forEach((d) => { if (d.profile === target) d.profile = null; });
+    } else {
+      if (target === 'new') target = `custom-${Date.now()}`;
+      next.profiles[target] = { name: data.profile_name, settings };
+      const assigned = new Set(data.assigned_devices || []);
+      Object.entries(next.devices).forEach(([id, d]) => { if (d.profile === target && !assigned.has(id)) d.profile = null; });
+      assigned.forEach((id) => { next.devices[id] = { ...(next.devices[id] || { settings: {} }), profile: target }; });
+    }
+    this._policyBusy = true;
+    this._policyError = null;
+    try {
+      const result = await this._call('z2m/latency/config', { diagnostics: next });
+      this._lat.data.diagnostics = result.diagnostics;
+      this._lat.data.config = result.config;
+      this._policyTarget = action === 'policydelete' ? 'defaults' : target.startsWith('0x') ? this._policyTarget : target;
+      Object.keys(this._forms).filter((k) => k.startsWith('policy:')).forEach((k) => delete this._forms[k]);
+      await this._loadLatency();
+      if (this._view.name === 'device') await this._loadLatencyDevice();
+    } catch (err) {
+      this._policyError = this._feedMessage(err, 'Could not save diagnostic settings.');
+    } finally {
+      this._policyBusy = false;
+      this._syncMesh();
+      this._syncLatDevice();
+    }
+  }
+
   _diagSettingsBody(model) {
     const d = this._diag;
     const L = this._lat;
@@ -9343,7 +9440,7 @@ class Z2MPanel extends HTMLElement {
       : d.verify ? `<span class="chip ${d.verify.healthy ? 'ok' : 'off'}">${d.verify.healthy ? 'healthy' : 'unhealthy'}</span>` : '';
     const env = model.env;
     const age = env && env.received_at ? this._age(new Date(env.received_at * 1000).toISOString()) : null;
-    return `${model.sup.ok ? `${this._latBackground(model)}${this._latTelemetry(model)}` : ''}
+    return `${this._policyControls()}${model.sup.ok ? `${this._latBackground(model)}${this._latTelemetry(model)}` : ''}
       <div class="lat-bg"><div class="ctl"><div class="ctl-info"><div class="ctl-name">Check the coordinator</div>
         <div class="ctl-state">${d.meshError ? esc(d.meshError) : 'Asks Zigbee2MQTT whether the coordinator is healthy.'}</div></div>
         <span class="header-actions">${verifyChip}<ha-button appearance="plain" size="s" data-act="health"
@@ -9508,7 +9605,7 @@ class Z2MPanel extends HTMLElement {
     }
     const wake = m.dev && m.dev.type === 'EndDevice' && L.data && L.data.caps && L.data.caps.wake === true
       ? this._latWakeInner(lat) : '';
-    return `<p class="dg-cause">${esc(m.sentence)}</p>${this._diagPath(m, all, coordName)}${cells}${
+    return `${this._policyControls(m.ieee)}<p class="dg-cause">${esc(m.sentence)}</p>${this._diagPath(m, all, coordName)}${cells}${
       rows.length ? `<div class="dg-sec dg-kvs">${rows.join('')}</div>` : ''}${help}${wake}<div class="dg-acts">${acts}<ha-button
       appearance="outlined" size="m" data-act="dgmap" data-dgd="${esc(m.ieee)}" data-fk="pmap">${icon(MDI.map)}Show on map</ha-button>${onPage ? '' : `<ha-button
       appearance="outlined" size="m" data-act="dgdevice" data-dgd="${esc(m.ieee)}" data-fk="pdev">Open device</ha-button>`}</div>`;
@@ -9574,7 +9671,7 @@ class Z2MPanel extends HTMLElement {
     if (!ok.length) line = `No answer to any of the ${res.length} messages.`;
     else if (missed) line = `Answered ${ok.length} of ${res.length}; ${plural(missed, 'message')} got no answer.`;
     else if (typical <= 150) line = `Answers quickly: typically ${fmtMs(typical)}.`;
-    else if (typical <= 1000) line = `Answers, a little slowly: typically ${fmtMs(typical)}.`;
+    else if (typical <= (m.lat?.policy?.response_ms ?? 1000)) line = `Answers, a little slowly: typically ${fmtMs(typical)}.`;
     else line = `Answers slowly: typically ${fmtMs(typical)}.`;
     if (retried) line += ` ${retried} of ${ok.length} needed a radio retry.`;
     if (waited.length) {
@@ -9588,7 +9685,12 @@ class Z2MPanel extends HTMLElement {
     if (pickup.length) {
       line += ` Zigbee2MQTT took up to ${fmtMs(Math.max(...pickup))} to pick up the requests (it was busy, for example just after a restart); that is not the device's time either.`;
     }
-    const hot = missed > 0 || (typical !== null && typical > 1000);
+    const policy = m.lat?.policy;
+    const excluded = policy?.excluded_warnings || [];
+    const slowLimit = policy?.response_ms ?? 1000;
+    const hot = (missed > 0 && !excluded.includes('failing') && !excluded.includes('unreliable')
+      && (!policy || (res.length >= policy.min_samples && missed / res.length * 100 >= policy.failed_pct)))
+      || (typical !== null && typical > slowLimit && !excluded.includes('slow') && (!policy || ok.length >= policy.min_samples));
 
     // The link the device's own messages use: straight to the coordinator, or a relay.
     const p = this._latPath(m.lat ? m : { lat: null });
@@ -9601,7 +9703,7 @@ class Z2MPanel extends HTMLElement {
     let linkTip = '';
     if (relayName && relayLink && relayLink.weak) {
       linkTip = `Its messages go through ${relayName}, whose link to the coordinator is weak. Moving ${relayName} closer to the coordinator, or adding a plug-in relay between them, should help.`;
-    } else if (link && link.to === 'coordinator' && (link.weak || (rp !== null && rp >= 20))) {
+    } else if (link && link.to === 'coordinator' && (link.weak || (rp !== null && rp >= (policy?.link_retry_pct ?? 20) && !excluded.includes('link_retries')))) {
       const weak = link.weak || link.bars <= 1;
       const rssi = num(link.rssi);
       const sig = rssi !== null ? ` (${Math.round(rssi)} dBm)` : '';
@@ -9618,7 +9720,7 @@ class Z2MPanel extends HTMLElement {
       const kind = (res.find((x) => x && !x.ok) || {}).error;
       const help = LAT_FAIL_HELP[kind] || LAT_FAIL_HELP.other;
       advice = help ? `${help.meaning} ${help.mains}` : linkTip;
-    } else if (typical > 1000) {
+    } else if (typical > slowLimit && !excluded.includes('slow')) {
       advice = scanned
         ? 'A network map scan was running, which slows every test. Test again when it has finished.'
         : `Test again in a minute; a busy moment on the radio can slow one test. If it stays slow, the path is the likely cause. ${linkTip}`.trim();
@@ -9857,6 +9959,7 @@ class Z2MPanel extends HTMLElement {
       devices[m.ieee] = {
         name: m.name,
         type: m.dev && m.dev.type === 'Router' ? 'Router' : 'EndDevice',
+        policy: m.lat?.policy || null,
         status: m.st,
         why: m.why.slice(),
         bars: m.link ? m.link.bars : null,
@@ -10128,6 +10231,7 @@ class Z2MPanel extends HTMLElement {
    * sends none (an older one), so nothing is drawn rather than an empty strip.
    */
   _latItem(ieee, lat, all, hc, h, cells) {
+    if (!lat && this._lat.data?.policies?.[ieee]) lat = { policy: this._lat.data.policies[ieee] };
     const dev = this._dev(ieee) || null;
     const m = {
       ieee, dev, hc, lat,
@@ -10307,13 +10411,13 @@ class Z2MPanel extends HTMLElement {
       }
     }
     const hc = m.hc;
-    if (hc && (hc.leave_count || 0) > 0) {
+    if (hc && (hc.leave_count || 0) >= (lat.policy?.rejoins ?? 1) && !(lat.policy?.excluded_warnings || []).includes('rejoins')) {
       add(25, `Left and rejoined the network ${timesText(hc.leave_count)}.`, { short: 'Left and rejoined' });
     }
-    if (hc && (hc.network_address_changes || 0) > 0) {
+    if (hc && (hc.network_address_changes || 0) > 0 && !(lat.policy?.excluded_warnings || []).includes('address_changes')) {
       add(20, `Changed network address ${timesText(hc.network_address_changes)}.`, { short: 'Changed address' });
     }
-    if (silent) add(70, 'Router silent since the last health reset.', { short: 'Silent' });
+    if (silent && !(lat.policy?.excluded_warnings || []).includes('silent')) add(70, 'Router silent since the last health reset.', { short: 'Silent' });
     return out.sort((a, b) => b.w - a.w);
   }
 
@@ -12001,6 +12105,10 @@ class Z2MPanel extends HTMLElement {
           || Array.from(this.shadowRoot.querySelectorAll('[data-dgq]'))[0];
         return this._diagSetQuery('', box);
       }
+      case 'policysave':
+      case 'policyreset':
+      case 'policydelete':
+        return this._policySave(el.dataset.policy, act);
       case 'dgsettings':
         return this._diagLayerOpen({ kind: 'settings' });
       case 'dgclose':

@@ -148,13 +148,14 @@ const hopCost = (lqi) => 1 + ((255 - clamp(lqi ?? UNRATED_LQI, 0, 255)) / 255) *
  * bands colour the WORDS -- hop lists, the detail panel -- where fine grading
  * helps. The drawn edges use linkTone below, which is deliberately coarser.
  */
-const lqiBand = (lqi) => {
+const lqiBand = (lqi, policy = null) => {
   if (lqi === null || lqi === undefined) return 'unknown';
+  if (policy && lqi < policy.min_lqi) return policy.signal_unrated || (policy.excluded_warnings || []).includes('weak_signal') ? 'b2' : 'b1';
   if (lqi >= 200) return 'b5';
   if (lqi >= 120) return 'b4';
   if (lqi >= 70) return 'b3';
   if (lqi >= WEAK_LQI) return 'b2';
-  return 'b1';
+  return policy ? 'b2' : 'b1';
 };
 
 /**
@@ -163,9 +164,9 @@ const lqiBand = (lqi) => {
  * the same calm ink at different weights; saturated colour is reserved for links
  * that are genuinely weak (the diagnostic threshold), so red means something.
  */
-const linkTone = (lqi) => {
+const linkTone = (lqi, policy = null) => {
   if (lqi === null || lqi === undefined) return 'unknown';
-  if (lqi < WEAK_LQI) return 'weak';
+  if (!policy?.signal_unrated && lqi < (policy?.min_lqi ?? WEAK_LQI) && !(policy?.excluded_warnings || []).includes('weak_signal')) return 'weak';
   return lqi >= 120 ? 'strong' : 'mid';
 };
 
@@ -272,7 +273,7 @@ function buildOverlay(mesh, source) {
     }
     if (d.linkTo) {
       const to = d.linkTo === 'coordinator' ? coordinator : d.linkTo;
-      const tone = d.weak ? 'weak' : d.bars != null ? barsTone(d.bars) : null;
+      const tone = d.weak ? 'weak' : d.bars != null ? (d.policy ? (d.bars >= 3 ? 'strong' : 'mid') : barsTone(d.bars)) : null;
       if (tone && types.has(to)) tones.set(pairKey(ieee, to), tone);
     }
   }
@@ -817,7 +818,7 @@ function assignHomes(graph) {
  * two devices carry no extra geometry, only extra ink, so they are collapsed here
  * -- the asymmetry diagnostic still reads the raw rows off the Graph.
  */
-function classifyPairs(graph, parentOf, inferred, overlay = null) {
+function classifyPairs(graph, parentOf, inferred, overlay = null, devices = {}) {
   const pairs = new Map();
   const treeKeys = new Set();
   for (const [ieee, p] of parentOf) if (p) treeKeys.add(pairKey(ieee, p));
@@ -834,7 +835,7 @@ function classifyPairs(graph, parentOf, inferred, overlay = null) {
         tree,
         inferred: tree && !!inferred && inferred.has(key),
         measured: null,
-        tone: linkTone(link.lqi),
+        tone: linkTone(link.lqi, devices[link.source]?.policy || devices[link.target]?.policy),
       });
     }
   }
@@ -1713,7 +1714,7 @@ class Z2MNetworkMap extends HTMLElement {
     // Deterministic radial-tree targets; the live forces do the rest.
     const layout = assignHomes(this._graph);
     this._parentOf = layout.parentOf;
-    const pairs = classifyPairs(this._graph, layout.parentOf, layout.inferred, this._overlay);
+    const pairs = classifyPairs(this._graph, layout.parentOf, layout.inferred, this._overlay, this._mesh?.devices || {});
     this._inferredCount = layout.inferred.size;
 
     // Keep known positions, seat new nodes straight on their layout slot.
@@ -1955,7 +1956,7 @@ class Z2MNetworkMap extends HTMLElement {
 
   _renderLegend() {
     const links = this._graph.links;
-    const weak = links.filter((l) => l.lqi !== null && l.lqi !== undefined && l.lqi < WEAK_LQI).length;
+    const weak = links.filter((l) => linkTone(l.lqi, this._mesh?.devices?.[l.source]?.policy || this._mesh?.devices?.[l.target]?.policy) === 'weak').length;
     const unknown = links.filter((l) => l.lqi === null || l.lqi === undefined).length;
     const chokes = this._choke?.size || 0;
     const asym = this._graph.asymmetric().length;
@@ -2494,7 +2495,7 @@ class Z2MNetworkMap extends HTMLElement {
       .map(
         (h) =>
           `<li><span>${escapeHtml(name(h.from))} &rarr; ${escapeHtml(name(h.to))}</span>` +
-          `<span class="v ${lqiBand(h.lqi)}">${h.lqi ?? '?'}</span></li>`
+          `<span class="v ${lqiBand(h.lqi, this._mesh?.devices?.[h.from]?.policy)}">${h.lqi ?? '?'}</span></li>`
       )
       .join('');
 
@@ -2710,8 +2711,46 @@ class Z2MMapCard extends HTMLElement {
     if (this._config.title) this._card.setAttribute('header', this._config.title);
   }
 
+  disconnectedCallback() {
+    this._policyConnection = null;
+    if (this._policySubscription) Promise.resolve(this._policySubscription).then((stop) => stop && stop()).catch(() => {});
+    this._policySubscription = null;
+  }
+
+  connectedCallback() {
+    if (this._lastHass) this.hass = this._lastHass;
+  }
+
   set hass(hass) {
+    this._lastHass = hass;
     this._map.hass = hass;
+    const connection = hass.connection || hass;
+    if (this._policyConnection !== connection) {
+      this.disconnectedCallback();
+      this._policyConnection = connection;
+      const refresh = () => hass.callWS({ type: 'z2m/latency' }).then((report) => {
+        if (this._policyConnection !== connection) return;
+        const devices = {};
+        const policies = report.policies || {};
+        for (const id of new Set([...Object.keys(policies), ...Object.keys(report.devices || {})])) {
+          const d = report.devices?.[id] || {};
+          const notes = (d.notes || []).filter((n) => !['path_varies', 'behind_weak_relay'].includes(n));
+          devices[id] = { policy: d.policy || policies[id],
+            status: d.flags?.length ? 'attn' : notes.length ? 'look' : 'ok',
+            bars: d.link?.bars, weak: !!d.link?.weak, linkTo: d.link?.to, uses: d.uses || 0 };
+        }
+        this._map.mesh = { devices };
+      }).catch(() => {}); // Older integrations can still display the cached map.
+      refresh();
+      if (connection.subscribeMessage) {
+        try {
+          this._policySubscription = connection.subscribeMessage(refresh, { type: 'z2m/latency/subscribe' });
+          Promise.resolve(this._policySubscription).catch(() => {});
+        } catch (_) {
+          this._policySubscription = null;
+        }
+      }
+    }
     if (this._loaded) return;
     this._loaded = true;
     // Reads the cache the integration already holds. A card on a dashboard must

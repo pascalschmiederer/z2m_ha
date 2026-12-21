@@ -571,6 +571,7 @@ async def ws_latency_probe(hass, connection, msg, data) -> None:
         vol.Required("type"): "z2m/latency/config",
         vol.Optional("background"): bool,
         vol.Optional("zs_telemetry"): bool,
+        vol.Optional("diagnostics"): dict,
         vol.Optional("topo_interval"): vol.All(int, vol.Range(min=60, max=3600)),
     }
 )
@@ -578,7 +579,7 @@ async def ws_latency_probe(hass, connection, msg, data) -> None:
 @_guard
 async def ws_latency_config(hass, connection, msg, data) -> None:
     """Set the extension's preferences: idle-time probing, SMLIGHT coordinator telemetry (off by default)."""
-    settings = {k: msg[k] for k in ("background", "zs_telemetry", "topo_interval") if k in msg}
+    settings = {k: msg[k] for k in ("background", "zs_telemetry", "topo_interval", "diagnostics") if k in msg}
     if not settings:
         connection.send_error(msg["id"], "invalid_format", "Give at least one setting to change")
         return

@@ -2697,3 +2697,124 @@ async def test_history_saved_before_these_fields_loads_and_reports_them_empty(
     assert view["link"] is None and view["behind"] is None and view["uses"] == 0
     assert view["base"] == {"window": "7d", "lost_pct": None, "p50": 12.5, "ok_pct": 100.0}
     assert old.device_report(PLUG, "7d", now=clock.now)["timeline"]["cells"] == "." * 6 + "o"
+
+# ------------------------------------------------- per-device diagnostic preferences
+
+@pytest.mark.parametrize("bad", [
+    {"min_lqi": 256}, {"retry_pct": -1}, {"min_samples": True},
+    {"max_hops": 1.5}, {"response_ms": float("nan")},
+    {"excluded_warnings": ["made_up"]}, {"background": "yes"},
+    {"unknown": 1}, {"response_ms": 10}, {"failed_pct": 90},
+])
+def test_invalid_diagnostic_settings_are_rejected(bad):
+    from custom_components.z2m import diagnostic_policy as policy
+    config = policy.initial()
+    config["defaults"] = bad
+    with pytest.raises(ValueError):
+        policy.validate(config)
+
+
+def test_diagnostic_profile_inheritance_and_reset():
+    from custom_components.z2m import diagnostic_policy as policy
+    config = policy.initial()
+    assert len(config["profiles"]) == 6
+    config["defaults"] = {"retry_pct": 25, "excluded_warnings": ["far"]}
+    config["profiles"]["routers"]["settings"] = {"retry_pct": 40, "background": False}
+    config["devices"][PLUG] = {"profile": "routers", "settings": {"retry_pct": 60, "excluded_warnings": []}}
+    config = policy.validate(config)
+    own = policy.resolve(config, PLUG)
+    assert own["retry_pct"] == 60 and own["background"] is False
+    assert own["excluded_warnings"] == []
+    assert policy.resolve(config, SENSOR)["retry_pct"] == 25
+    config["devices"][PLUG]["settings"] = {}
+    assert policy.resolve(config, PLUG)["retry_pct"] == 40
+    del config["profiles"]["routers"]
+    with pytest.raises(ValueError, match="profile"):
+        policy.validate(config)
+
+
+async def test_device_policy_changes_evaluation_without_changing_history(hass, engine, clock):
+    from copy import deepcopy
+    from custom_components.z2m import diagnostic_policy as policy
+    deliver(engine, clock, window(NOON, {PLUG: {"rt": rt({10: 5}, 500.0)}}))
+    before = engine.device_report(PLUG, "24h", now=clock.now)
+    assert "slow" in before["flags"]
+    raw = deepcopy(engine._to_save()["hourly"])
+    config = policy.initial()
+    config["devices"][PLUG] = {"settings": {"excluded_warnings": ["slow", "watch"]}}
+    engine.set_installed(False, "offline during configuration")
+    await engine.async_set_config(diagnostics=config)
+    engine.set_installed(True)
+    after = engine.device_report(PLUG, "24h", now=clock.now)
+    assert "slow" not in after["flags"] and "watch" not in after["flags"]
+    assert after["rt"] == before["rt"]
+    assert after["timeline"]["cells"] != before["timeline"]["cells"]
+    assert engine._to_save()["hourly"] == raw
+    assert engine.report("24h", now=clock.now)["devices"][PLUG]["flags"] == after["flags"]
+
+
+async def test_diagnostic_profiles_survive_restart_and_configure_background(hass, hass_storage, engine):
+    from custom_components.z2m import diagnostic_policy as policy
+    config = policy.initial()
+    config["defaults"] = {"background": False}
+    config["profiles"]["routers"]["settings"] = {"background": True}
+    config["devices"][PLUG] = {"profile": "routers", "settings": {"retry_pct": 55}}
+    engine.set_installed(False, "offline")
+    await engine.async_set_config(diagnostics=config)
+    await engine.async_flush()
+    restored = Z2MLatency(hass, BASE, lambda: DEVICES)
+    await restored.async_load()
+    assert policy.resolve(restored.diagnostics, PLUG)["retry_pct"] == 55
+    assert restored.config["background_default"] is False
+    assert restored.config["background_devices"][PLUG] is True
+    previous = restored.diagnostics
+    with pytest.raises(LatencyError):
+        await restored.async_set_config(diagnostics={"defaults": {"min_lqi": 999}})
+    assert restored.diagnostics == previous
+
+@pytest.mark.parametrize(("settings", "entry", "absent"), [
+    ({"response_ms": 1000}, {"rt": rt({10: 5}, 500.0)}, "slow"),
+    ({"retry_pct": 80}, {"rt": rt({1: 5}, 10.0, retried=1)}, "unreliable"),
+    ({"min_samples": 100}, {"rt": rt({10: 5}, 500.0)}, "slow"),
+    ({"lost_pct": 100}, {"rx": rx_seq(ok=100, gap=5, missed=8)}, "losing_reports"),
+    ({"max_hops": 10}, {"rx": rx_hops({4: 20})}, "far"),
+    ({"min_rssi": -100}, direct(-90, 120), "weak_signal"),
+    ({"min_lqi": 10}, direct(None, 30), "weak_signal"),
+    ({"link_retry_pct": 80}, {"rx": rx_hops({1: 20}), "zs": zs_block(10, 3)}, "link_retries"),
+    ({"route_changes": 100}, {"route": route([], changes=20)}, "route_unstable"),
+])
+def test_individual_thresholds_control_the_shared_device_view(engine, clock, settings, entry, absent):
+    engine.diagnostics["devices"][PLUG] = {"settings": settings}
+    view = plug_view(engine, clock, entry)
+    assert absent not in view["flags"] + view["notes"]
+
+
+async def test_diagnostic_websocket_configuration_validates_and_round_trips(hass, loaded, mqtt, hass_ws_client):
+    from custom_components.z2m import diagnostic_policy as policy
+    client = await hass_ws_client(hass)
+    engine = latency_of(hass, loaded)
+    engine.set_installed(False, "offline")
+    config = policy.initial()
+    config["devices"][PLUG] = {"settings": {"background": False, "retry_pct": 60}}
+    answer = await ask(client, 1, {"type": "z2m/latency/config", "diagnostics": config})
+    assert answer["success"]
+    assert answer["result"]["config"]["background_devices"][PLUG] is False
+    assert answer["result"]["diagnostics"]["devices"][PLUG]["settings"]["retry_pct"] == 60
+    bad = await ask(client, 2, {"type": "z2m/latency/config", "diagnostics": {"defaults": {"retry_pct": -1}}})
+    assert not bad["success"]
+    assert policy.resolve(engine.diagnostics, PLUG)["retry_pct"] == 60
+
+
+def test_diagnostic_defaults_match_legacy_thresholds():
+    from custom_components.z2m import const, diagnostic_policy as policy
+    ratios = {"retry_pct", "link_retry_pct", "failed_pct", "failing_pct"}
+    for key, (default, _, _, _, constant) in policy.FIELDS.items():
+        if constant:
+            assert default == getattr(const, constant) * (100 if key in ratios else 1), key
+
+
+def test_explicit_minimum_can_lower_the_required_sample_count(engine, clock):
+    entry = {"rt": rt({10: 1}, 500.0)}
+    assert "slow" not in plug_view(engine, clock, entry)["flags"]
+    engine.diagnostics["devices"][PLUG] = {"settings": {"min_samples": 1}}
+    assert "slow" in engine.device_report(PLUG, "24h", now=clock.now)["flags"]

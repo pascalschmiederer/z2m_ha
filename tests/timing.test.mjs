@@ -2810,5 +2810,35 @@ await test("zerostack: config requests validate zs_telemetry and clamp topo_inte
 });
 
 
+await test("device background exclusions keep manual testing available", async () => {
+    const w = world({ extra: { startDelayMs: 1000 } });
+    const conc = routers(w);
+    await w.ext.start();
+    await w.request({ action: "config", background: true, background_default: false, background_devices: {} });
+    await w.clock.advance(310_000);
+    assert.equal(conc.log.length, 0, "all automatic probes were excluded");
+    const manual = w.request({ transaction: "manual-policy", action: "probe", ieeeAddr: IEEE.plug, count: 1 });
+    await w.clock.until(manual, 20);
+    assert.equal(conc.log.length, 1);
+    assert.equal(w.responses().at(-1).results[0].ok, true);
+    await w.request({ action: "config", background_devices: { [IEEE.relay]: true } });
+    await w.clock.advance(310_000);
+    assert.ok(conc.log.length > 1, "the included device was tested automatically");
+    assert.ok(w.adapter.calls.slice(1).every((c) => c.ieee === IEEE.relay));
+    await w.ext.stop();
+});
+
+await test("invalid device background settings are rejected atomically", async () => {
+    const w = world();
+    await w.ext.start();
+    await w.request({ action: "config", background_default: "no" });
+    assert.match(w.responses().at(-1).error, /background/);
+    await w.request({ action: "config", background: false, background_devices: { bad: true } });
+    assert.match(w.responses().at(-1).error, /background/);
+    await w.request({ action: "config" });
+    assert.equal(w.responses().at(-1).config.background, true);
+    await w.ext.stop();
+});
+
 console.log(failures ? `\n${failures} TEST(S) FAILED` : "\nALL TESTS PASSED");
 process.exit(failures ? 1 : 0);

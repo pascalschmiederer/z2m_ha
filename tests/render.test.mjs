@@ -2500,6 +2500,63 @@ await tick(40);
 check('so does moving on to another device', lat.wakeUnsubs === 1 && !hasSub(wakeTopic)
   && !flat().includes('Waiting for the device') && p._wakeTimer === null);
 
+console.log('=== diagnostics: profile and device settings editor ===');
+{
+  const saved = fx.latency.main.diagnostics;
+  const send = hass.connection.sendMessagePromise;
+  const cfg = { defaults: {}, profiles: { routers: { name: 'Dedicated routers', settings: {} } }, devices: {},
+    fields: { retry_pct: { default: 20, min: 0, max: 100, label: 'Command retry limit (%)' } },
+    warnings: ['unreliable', 'weak_signal'] };
+  fx.latency.main.diagnostics = cfg;
+  hass.connection.sendMessagePromise = (msg) => {
+    if (msg.type === 'z2m/latency/config' && msg.diagnostics) {
+      sent.push(msg);
+      fx.latency.main.diagnostics = { ...cfg, ...msg.diagnostics };
+      return Promise.resolve({ config: { ...latCfg }, diagnostics: fx.latency.main.diagnostics });
+    }
+    return send(msg);
+  };
+  try {
+    go('dashboard');
+    go('diagnostics');
+    await tick(80);
+    await act('dgsettings');
+    check('global settings expose profile selection and inherited numeric settings',
+      layerHtml().includes('Thresholds and profiles') && p._forms['policy:defaults'].schema.some((f) => f.name === 'retry_pct'));
+    p._forms['policy:target'].changed({ target: 'new' });
+    Object.assign(p._forms['policy:new'].data, { profile_name: 'Quiet routers', retry_pct: 60,
+      assigned_devices: [D(5)], background: 'off', inherit_warnings: false, excluded_warnings: ['weak_signal'] });
+    await inLayer('policysave').onclick();
+    const created = Object.keys(fx.latency.main.diagnostics.profiles).find((id) => id.startsWith('custom-'));
+    check('a custom profile is created and assigned to selected devices', !!created
+      && fx.latency.main.diagnostics.devices[D(5)].profile === created
+      && fx.latency.main.diagnostics.profiles[created].settings.retry_pct === 60);
+    await inLayer('policydelete').onclick();
+    check('deleting a profile restores its assignments to global inheritance',
+      !fx.latency.main.diagnostics.profiles[created] && fx.latency.main.diagnostics.devices[D(5)].profile === null);
+    await closePane();
+    p._go({ name: 'device', ieee: D(5) });
+    await tick(80);
+    const form = p._forms[`policy:${D(5)}`];
+    Object.assign(form.data, { profile: 'routers', retry_pct: 75, background: 'off' });
+    await act('policysave');
+    check('device overrides save without changing its profile',
+      fx.latency.main.diagnostics.devices[D(5)].settings.retry_pct === 75
+      && fx.latency.main.diagnostics.devices[D(5)].profile === 'routers');
+    await act('policyreset');
+    check('resetting device values preserves profile assignment and clears overrides',
+      Object.keys(fx.latency.main.diagnostics.devices[D(5)].settings).length === 0
+      && fx.latency.main.diagnostics.devices[D(5)].profile === 'routers');
+  } finally {
+    hass.connection.sendMessagePromise = send;
+    if (saved === undefined) delete fx.latency.main.diagnostics;
+    else fx.latency.main.diagnostics = saved;
+    Object.keys(p._forms).filter((k) => k.startsWith('policy:')).forEach((k) => delete p._forms[k]);
+    p._policyTarget = null;
+    go('dashboard');
+  }
+}
+
 console.log('=== diagnostics: focus restoration must not interrupt tests ===');
 {
   const showTest = async (action, pane = false) => {
