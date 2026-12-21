@@ -1,6 +1,36 @@
 # Configurable device diagnostics (Issue #1)
 
 Experimental branch: `feature/device-diagnostic-profiles`.
+Manifest test version: `1.20.0b1`.
+
+Known gaps remain in manual test assessment: the network-test summary does not yet
+apply device policies, individual-test failure exclusions are coupled, and the quick
+response label still has a fixed 150 ms boundary. This test version is not a complete
+acceptance of Issue #1.
+
+## Installing through HACS
+
+HACS supports public GitHub repositories, not an internal Forgejo remote. The local
+manifest version alone does not publish an installable HACS version.
+
+For installation through the HACS version picker:
+
+1. Publish this branch's committed contents in a public GitHub repository/fork.
+2. Create a tag such as `v1.20.0b1` at the versioned commit, and publish a GitHub
+   release for that tag marked **pre-release**, rather than a stable release.
+3. Configure HACS to use that GitHub repository as a custom repository of type
+   **Integration**. The upstream repository will not contain this local branch.
+4. Open the repository in HACS, update its information, then choose **Redownload →
+   Need a different version?** and select the published test version. If the client
+   offers a beta-version switch, enable it to expose pre-releases.
+5. Restart Home Assistant and reload the browser.
+
+An arbitrary feature branch is not offered by the normal HACS version picker.
+Publishing the manifest change does not itself create a tag or release. To test
+directly from Forgejo, use the manual installation below instead.
+
+References: [HACS Git-provider support](https://www.hacs.xyz/docs/faq/other_git_providers/)
+and [HACS version selection](https://www.hacs.xyz/docs/use/repositories/dashboard/#downloading-a-specific-version-of-a-repository).
 
 ## Trying it in Home Assistant
 

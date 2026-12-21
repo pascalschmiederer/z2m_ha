@@ -21,7 +21,7 @@ open the network for pairing. That is what this integration adds.
 
 ## Status
 
-The integration manifest declares version **1.19.4**. This checkout also contains
+The integration manifest declares test version **1.20.0b1**. This checkout contains
 unreleased work on `feature/device-diagnostic-profiles`: configurable diagnostic
 thresholds, profiles, warning exclusions and automatic-check preferences per device,
 as well as the manual-test focus fix.
@@ -32,6 +32,9 @@ changes still needs verification in the target Home Assistant/Zigbee2MQTT instal
 See [Diagnostic settings and profiles](#diagnostic-settings-and-profiles) and the
 [branch testing guide](DIAGNOSTIC_PROFILES.md). A HACS release installation does not
 necessarily include the changes in this checkout.
+
+This is an experimental version. Known consistency gaps remain in manual test
+assessment; the version bump does not constitute a completed acceptance test.
 
 ## Requirements
 
