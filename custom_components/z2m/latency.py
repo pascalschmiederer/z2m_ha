@@ -576,9 +576,10 @@ def _cell_char(entry: dict[str, Any] | None, settings: dict[str, Any] | None = N
         n, fail = rt["n"], rt["fail"]
         heard = bool(n or fail or rt.get("probes"))
         attempts = n + fail
-        failing = attempts >= policy.minimum(settings, LATENCY_FAILING_MIN_ATTEMPTS) and fail / attempts >= settings["failing_pct"] / 100
+        failure_warnings = "not_answering" not in excluded
+        failing = failure_warnings and attempts >= policy.minimum(settings, LATENCY_FAILING_MIN_ATTEMPTS) and fail / attempts >= settings["failing_pct"] / 100
         unreliable = bool(attempts) and not failing and (
-            fail / attempts >= settings["failed_pct"] / 100
+            (failure_warnings and fail / attempts >= settings["failed_pct"] / 100)
             or rt["retried"] / attempts >= settings["retry_pct"] / 100
         )
         if attempts >= policy.minimum(settings, LATENCY_TIMELINE_MIN_SAMPLES) and (
@@ -1653,12 +1654,13 @@ class Z2MLatency:
                 and n >= settings["min_samples"]
                 and (p50 >= settings["watch_ms"] or p95 >= settings["watch_p95_ms"])
             )
-            failing = attempts >= policy.minimum(settings, LATENCY_FAILING_MIN_ATTEMPTS) and fail / attempts >= settings["failing_pct"] / 100
+            failure_warnings = "not_answering" not in settings["excluded_warnings"]
+            failing = failure_warnings and attempts >= policy.minimum(settings, LATENCY_FAILING_MIN_ATTEMPTS) and fail / attempts >= settings["failing_pct"] / 100
             unreliable = (
                 not failing
                 and attempts >= policy.minimum(settings, LATENCY_UNRELIABLE_MIN_ATTEMPTS)
                 and (
-                    fail / attempts >= settings["failed_pct"] / 100
+                    (failure_warnings and fail / attempts >= settings["failed_pct"] / 100)
                     or rt["retried"] / attempts >= settings["retry_pct"] / 100
                 )
             )

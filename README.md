@@ -40,8 +40,8 @@ See [Diagnostic settings and profiles](#diagnostic-settings-and-profiles) and th
 [branch testing guide](DIAGNOSTIC_PROFILES.md). A HACS release installation does not
 necessarily include the changes in this checkout.
 
-This is an experimental version. Known consistency gaps remain in manual test
-assessment; the version bump does not constitute a completed acceptance test.
+This is an experimental version. Automated checks do not constitute a completed
+acceptance test in a physical Home Assistant/Zigbee2MQTT installation.
 
 ## Requirements
 
@@ -636,15 +636,26 @@ Empty numeric fields inherit. A profile or device can also override automatic
 background checks and the list of excluded warnings. The existing background-check
 switch remains the network-wide master switch.
 
-To set a warning-exclusion list explicitly, turn off **Inherit warning exclusions**.
-An empty explicit list enables all warnings. Exclusions change evaluation, not the
+Selecting warning exclusions automatically turns off **Inherit warning exclusions**;
+turn it back on to inherit the parent list. An empty explicit list enables all warnings.
+**Device offline** and **Device not answering** are separate exclusions; suppressing
+no-answer warnings keeps retry and report-loss warnings available.
+Exclusions change evaluation, not the
 underlying measurements: statistics and raw history remain available. Historical
 cells are re-evaluated with the current settings; previous configuration versions
 are not recorded. Rejoin counters retain Zigbee2MQTT's health-window scope.
 
+A custom response limit also sets the corresponding yellow occasional-delay limit
+unless an occasional-delay value is explicitly configured in the inheritance chain.
+Thus raising a thermostat's acceptable response limits does not retain hidden lower
+yellow limits. Explicit occasional-delay settings and unchanged built-in defaults
+retain their original behavior. The form displays the inherited or linked limit.
+
 Preferences are persisted in Home Assistant. The panel, relay diagnostics, historical
 cells, network map and dashboard map card consume the effective settings. Manual
-tests remain available when a device is excluded from automatic probing. Battery
+device and network tests use the device's effective criteria and exclusions while
+retaining actual answer counts. Tests remain available when a device is excluded
+from automatic probing. Battery
 wake-up tests retain their separate behavior.
 
 See [DIAGNOSTIC_PROFILES.md](DIAGNOSTIC_PROFILES.md) for installation and manual

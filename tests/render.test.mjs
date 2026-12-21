@@ -205,6 +205,12 @@ class El {
   hasAttribute(name) {
     return name in this.attrs;
   }
+  get open() {
+    return this.hasAttribute('open');
+  }
+  set open(value) {
+    this.toggleAttribute('open', !!value);
+  }
   removeAttribute(name) {
     delete this.attrs[name];
   }
@@ -1630,10 +1636,10 @@ check('the headline counts what needs attention', html().includes('<h2>4 devices
 }
 check('and says how many are fine', /<p>[^<]*1 fine<\/p>/.test(html()));
 check('the group heading carries the count', flat().includes('Needs attention <span>4</span>'));
-check('worst first: failing mains device, then the silent router', (() => {
+check('worst first: slow responses, offline, then the silent router', (() => {
   const h = html();
   const at = (n) => h.indexOf(`data-dg="${D(n)}"`);
-  return at(1) > -1 && at(1) < at(5) && at(5) < at(2) && at(2) < at(4);
+  return at(1) > -1 && at(1) < at(2) && at(2) < at(5) && at(5) < at(4);
 })());
 check('the why words are short and in plain words',
   text(rowIn(1)).includes('Slow to answer, Sometimes no answer')
@@ -2505,8 +2511,11 @@ console.log('=== diagnostics: profile and device settings editor ===');
   const saved = fx.latency.main.diagnostics;
   const send = hass.connection.sendMessagePromise;
   const cfg = { defaults: {}, profiles: { routers: { name: 'Dedicated routers', settings: {} } }, devices: {},
-    fields: { retry_pct: { default: 20, min: 0, max: 100, label: 'Command retry limit (%)' } },
-    warnings: ['unreliable', 'weak_signal'] };
+    fields: { retry_pct: { default: 20, min: 0, max: 100, label: 'Command retry limit (%)' },
+      response_ms: { default: 400, min: 0, max: 60000, label: 'Typical response limit (ms)' },
+      watch_ms: { default: 200, min: 0, max: 60000, label: 'Occasional delay: typical (ms)' } },
+    warnings: ['unreliable', 'weak_signal', 'offline', 'not_answering'],
+    warning_labels: { offline: 'Device offline', not_answering: 'Device not answering' } };
   fx.latency.main.diagnostics = cfg;
   hass.connection.sendMessagePromise = (msg) => {
     if (msg.type === 'z2m/latency/config' && msg.diagnostics) {
@@ -2523,14 +2532,37 @@ console.log('=== diagnostics: profile and device settings editor ===');
     await act('dgsettings');
     check('global settings expose profile selection and inherited numeric settings',
       layerHtml().includes('Thresholds and profiles') && p._forms['policy:defaults'].schema.some((f) => f.name === 'retry_pct'));
-    p._forms['policy:target'].changed({ target: 'new' });
+    const fold = () => p._dgEl.querySelectorAll('[data-latfold]').find((e) => e.dataset.latfold === 'policy-settings');
+    const formEl = (key) => p._dgEl.querySelectorAll('[data-form]').find((e) => e.dataset.form === key);
+    const edit = (key, value) => formEl(key).listeners['value-changed']({ stopPropagation() {}, detail: { value } });
+    const oldFold = fold();
+    oldFold.open = true; // toggle is queued in a browser; switch before it fires.
+    edit('policy:target', { target: 'new' });
+    check('switching profiles preserves the expanded section before toggle has fired', fold().open);
+    oldFold.open = false;
+    oldFold.emit('toggle');
+    check('a delayed toggle from detached markup cannot collapse the current editor', p._lat.open['policy-settings']);
+    edit('policy:new', { response_ms: 1500 });
+    p._diagLayerPaint();
+    check('editing a threshold and repainting retains expansion and unsaved values', fold().open
+      && formEl('policy:new').data.response_ms === 1500);
+    check('the yellow threshold helper follows an explicitly configured response limit',
+      p._forms['policy:new'].helper({ name: 'watch_ms' }).includes('(1500)'));
+    const exclusions = p._forms['policy:new'].schema.find((f) => f.name === 'excluded_warnings').selector.select.options;
+    check('the exclusion picker names offline and not answering explicitly',
+      exclusions.some((o) => o.value === 'offline' && o.label === 'Device offline')
+      && exclusions.some((o) => o.value === 'not_answering' && o.label === 'Device not answering'));
+    edit('policy:new', { excluded_warnings: ['not_answering'] });
+    check('choosing exclusions automatically overrides inherited warnings', !p._forms['policy:new'].data.inherit_warnings);
     Object.assign(p._forms['policy:new'].data, { profile_name: 'Quiet routers', retry_pct: 60,
-      assigned_devices: [D(5)], background: 'off', inherit_warnings: false, excluded_warnings: ['weak_signal'] });
+      assigned_devices: [D(5)], background: 'off' });
     await inLayer('policysave').onclick();
     const created = Object.keys(fx.latency.main.diagnostics.profiles).find((id) => id.startsWith('custom-'));
     check('a custom profile is created and assigned to selected devices', !!created
       && fx.latency.main.diagnostics.devices[D(5)].profile === created
       && fx.latency.main.diagnostics.profiles[created].settings.retry_pct === 60);
+    check('saving keeps the editor open and persists the selected warning exclusion', fold().open
+      && fx.latency.main.diagnostics.profiles[created].settings.excluded_warnings.includes('not_answering'));
     await inLayer('policydelete').onclick();
     check('deleting a profile restores its assignments to global inheritance',
       !fx.latency.main.diagnostics.profiles[created] && fx.latency.main.diagnostics.devices[D(5)].profile === null);
@@ -2553,6 +2585,80 @@ console.log('=== diagnostics: profile and device settings editor ===');
     else fx.latency.main.diagnostics = saved;
     Object.keys(p._forms).filter((k) => k.startsWith('policy:')).forEach((k) => delete p._forms[k]);
     p._policyTarget = null;
+    go('dashboard');
+  }
+}
+
+console.log('=== diagnostics: profile assessment and warning exclusions ===');
+{
+  const policy = { response_ms: 1500, response_p95_ms: 25000, watch_ms: 1500, watch_p95_ms: 25000,
+    failed_pct: 10, failing_pct: 50, retry_pct: 20, min_samples: 5, custom_min_samples: false, excluded_warnings: [] };
+  const thermostat = [{ ok: true, ms: 600 }, { ok: true, ms: 800 }, { ok: true, ms: 20000 }];
+  const verdict = (results, settings = policy) => p._diagTestVerdict(results, { lat: { policy: settings } }, {});
+  check('a thermostat within its profile limits gets no yellow manual-test verdict',
+    !verdict(thermostat).hot && verdict(thermostat).line.startsWith('Answers quickly'));
+  check('network-test summaries apply the same device limits', !p._latPingSummary(thermostat, policy).bad
+    && p._latPingSummary(thermostat, { ...policy, response_p95_ms: 10000 }).bad);
+  check('an explicit minimum sample count is respected by manual tests',
+    !verdict(thermostat, { ...policy, response_p95_ms: 10000, custom_min_samples: true }).hot);
+  const failed = [{ ok: false, error: 'timeout' }, { ok: false, error: 'timeout' }, { ok: false, error: 'timeout' }];
+  const noAnswer = { ...policy, excluded_warnings: ['not_answering'] };
+  check('not answering can be excluded while the failed measurements remain visible',
+    !verdict(failed, noAnswer).hot && verdict(failed, noAnswer).line.includes('No answer to any')
+    && !p._latPingSummary(failed, noAnswer).bad);
+  const excludedTest = p._diagTestHtml({ results: failed, total: 3 }, { lat: { policy: noAnswer } }, {});
+  check('excluded no-answer results retain their text without yellow slots or repair advice',
+    excludedTest.includes('No answer') && !excludedTest.includes('dg-slot bad')
+    && !verdict(failed, noAnswer).advice
+    && p._latFailHelp({ lat: { policy: noAnswer, rt: { errors: { timeout: 3 } } } }, true).length === 0);
+  check('excluding unreliable commands does not suppress severe failures',
+    verdict(failed, { ...policy, excluded_warnings: ['unreliable'] }).hot);
+  check('excluding severe failures does not suppress occasional failures',
+    verdict([failed[0], ...thermostat], { ...policy, excluded_warnings: ['failing'] }).hot);
+  check('excluding no-answer warnings keeps retry warnings active',
+    verdict(thermostat.map((x) => ({ ...x, retried: true })), noAnswer).hot);
+
+  const dev = p._dev(D(5));
+  const availability = dev.availability;
+  try {
+    dev.availability = 'offline';
+    const lat = { policy, flags: [], notes: [] };
+    const model = () => p._latItem(dev.ieee_address, lat, {}, { messages: 0 }, {}, null);
+    check('offline is an explicit diagnostic reason', model().reasons.some((r) => r.kind === 'offline'));
+    lat.policy = { ...policy, excluded_warnings: ['offline', 'not_answering'] };
+    check('offline and silent-device exclusions clear attention without changing availability',
+      model().st === 'ok' && dev.availability === 'offline');
+    lat.flags = ['slow', 'watch', 'failing'];
+    lat.policy = { ...policy, excluded_warnings: ['offline', 'not_answering', 'slow', 'watch'] };
+    check('excluded slow and no-answer flags cannot leave the overview yellow', model().st === 'ok');
+  } finally {
+    if (availability === undefined) delete dev.availability;
+    else dev.availability = availability;
+  }
+  const savedPolicies = fx.latency.main.policies;
+  try {
+    fx.latency.main.policies = { ...savedPolicies, [D(5)]: { ...policy, response_ms: 20, watch_ms: 20 } };
+    go('diagnostics');
+    await tick(80);
+    await act('lattest');
+    await tick(60);
+    check('a full network run passes the device policy into its result assessment',
+      p._lat.test.results.find((r) => r.name === dev.friendly_name)?.bad === true);
+    check('a slow answer is still counted as an answer in the summary', html().includes('2 answered every time.'));
+    lat.probeResults[D(5)] = failed;
+    fx.latency.main.policies[D(5)] = noAnswer;
+    push('z2m/latency/subscribe', { type: 'window', received_at: Date.now() / 1000 });
+    await tick(60);
+    await act('lattest');
+    await tick(60);
+    const result = p._lat.test.results.find((r) => r.name === dev.friendly_name);
+    check('a full network run suppresses no-answer highlighting without rewriting failure counts',
+      result && !result.bad && result.text === 'No answer'
+      && html().includes('1 answered every time, 1 had missing answers.'), JSON.stringify(result));
+  } finally {
+    delete lat.probeResults[D(5)];
+    if (savedPolicies === undefined) delete fx.latency.main.policies;
+    else fx.latency.main.policies = savedPolicies;
     go('dashboard');
   }
 }

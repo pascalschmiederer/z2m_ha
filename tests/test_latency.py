@@ -2704,7 +2704,7 @@ async def test_history_saved_before_these_fields_loads_and_reports_them_empty(
     {"min_lqi": 256}, {"retry_pct": -1}, {"min_samples": True},
     {"max_hops": 1.5}, {"response_ms": float("nan")},
     {"excluded_warnings": ["made_up"]}, {"background": "yes"},
-    {"unknown": 1}, {"response_ms": 10}, {"failed_pct": 90},
+    {"unknown": 1}, {"response_ms": 10, "watch_ms": 200}, {"failed_pct": 90},
 ])
 def test_invalid_diagnostic_settings_are_rejected(bad):
     from custom_components.z2m import diagnostic_policy as policy
@@ -2818,3 +2818,83 @@ def test_explicit_minimum_can_lower_the_required_sample_count(engine, clock):
     assert "slow" not in plug_view(engine, clock, entry)["flags"]
     engine.diagnostics["devices"][PLUG] = {"settings": {"min_samples": 1}}
     assert "slow" in engine.device_report(PLUG, "24h", now=clock.now)["flags"]
+
+
+def test_custom_response_limits_do_not_leave_hidden_watch_defaults():
+    from custom_components.z2m import diagnostic_policy as policy
+    config = policy.initial()
+    config["profiles"]["thermostats"]["settings"] = {"response_ms": 1500, "response_p95_ms": 25000}
+    config["devices"][SENSOR] = {"profile": "thermostats", "settings": {}}
+    config = policy.validate(config)
+    resolved = policy.resolve(config, SENSOR)
+    assert resolved["watch_ms"] == 1500
+    assert resolved["watch_p95_ms"] == 25000
+    config["defaults"]["watch_ms"] = 300
+    assert policy.resolve(policy.validate(config), SENSOR)["watch_ms"] == 300
+    config["devices"][SENSOR]["settings"]["watch_ms"] = 1000
+    assert policy.resolve(policy.validate(config), SENSOR)["watch_ms"] == 1000
+    config["devices"][SENSOR]["settings"]["response_ms"] = 900
+    with pytest.raises(ValueError, match="Occasional delay"):
+        policy.validate(config)
+
+
+async def test_thermostat_profile_reassesses_overview_device_and_history(hass, engine, clock):
+    from copy import deepcopy
+    from custom_components.z2m import diagnostic_policy as policy
+    # Typical response 600 ms, tail 20 s: both exceeded the original limits.
+    deliver(engine, clock, window(NOON, {SENSOR: {"rt": rt({11: 90, 18: 10}, 20000)}}))
+    before = engine.device_report(SENSOR, "24h", now=clock.now)
+    assert "slow" in before["flags"]
+    assert "x" in before["timeline"]["cells"]
+    raw = deepcopy(engine._to_save()["hourly"])
+    config = policy.initial()
+    config["profiles"]["thermostats"]["settings"] = {"response_ms": 1500, "response_p95_ms": 25000}
+    config["devices"][SENSOR] = {"profile": "thermostats", "settings": {}}
+    engine.set_installed(False, "software test")
+    await engine.async_set_config(diagnostics=config)
+    engine.set_installed(True)
+    after = engine.device_report(SENSOR, "24h", now=clock.now)
+    assert after["flags"] == []
+    assert "x" not in after["timeline"]["cells"]
+    assert after["rt"] == before["rt"]
+    assert engine._to_save()["hourly"] == raw
+    assert engine.report("24h", now=clock.now)["devices"][SENSOR]["flags"] == []
+    # A deliberately lower yellow boundary remains effective.
+    config["profiles"]["thermostats"]["settings"]["watch_ms"] = 200
+    engine.set_installed(False, "software test")
+    await engine.async_set_config(diagnostics=config)
+    engine.set_installed(True)
+    assert engine.device_report(SENSOR, "24h", now=clock.now)["flags"] == ["watch"]
+
+
+@pytest.mark.parametrize("retried", [0, 4])
+def test_not_answering_exclusion_preserves_retries_loss_and_raw_history(engine, clock, retried):
+    from copy import deepcopy
+    from custom_components.z2m import diagnostic_policy as policy
+    entry = {"rt": rt({1: 5}, 10, fail=5, retried=retried), "rx": rx_seq(ok=100, gap=5, missed=8)}
+    before = plug_view(engine, clock, entry)
+    assert "failing" in before["flags"]
+    raw = deepcopy(engine._to_save()["hourly"])
+    config = policy.initial()
+    config["devices"][PLUG] = {"settings": {"excluded_warnings": ["not_answering", "offline"]}}
+    engine.diagnostics = policy.validate(config)
+    after = engine.device_report(PLUG, "24h", now=clock.now)
+    assert "failing" not in after["flags"]
+    assert ("unreliable" in after["flags"]) == bool(retried)
+    assert "losing_reports" in after["flags"]
+    assert after["rt"] == before["rt"] and after["rx"] == before["rx"]
+    assert engine._to_save()["hourly"] == raw
+
+
+def test_not_answering_exclusion_reassesses_failure_history(engine, clock):
+    from custom_components.z2m import diagnostic_policy as policy
+    plug_view(engine, clock, {"rt": rt({1: 5}, 10, fail=5)})
+    before = engine.device_report(PLUG, "24h", now=clock.now)
+    assert "x" in before["timeline"]["cells"]
+    config = policy.initial()
+    config["defaults"]["excluded_warnings"] = ["not_answering"]
+    engine.diagnostics = policy.validate(config)
+    after = engine.device_report(PLUG, "24h", now=clock.now)
+    assert after["flags"] == []
+    assert "x" not in after["timeline"]["cells"]
+    assert "o" in after["timeline"]["cells"]

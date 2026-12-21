@@ -3,10 +3,9 @@
 Experimental branch: `feature/device-diagnostic-profiles`.
 Manifest test version: `1.20.0b2`.
 
-Known gaps remain in manual test assessment: the network-test summary does not yet
-apply device policies, individual-test failure exclusions are coupled, and the quick
-response label still has a fixed 150 ms boundary. This test version is not a complete
-acceptance of Issue #1.
+Device policies also apply to manual device and network-test assessments. The
+regression checks below are simulated software checks; this test version is not a
+complete acceptance of Issue #1 in a physical Home Assistant/Zigbee2MQTT installation.
 
 ## Installing through HACS
 
@@ -48,9 +47,23 @@ returns assigned devices to global defaults while keeping their individual overr
 Device details and the device diagnostics pane offer **Diagnostic settings for this
 device**. Choose a profile and enter only the values that should override it.
 **Reset to inherited values** clears overrides and retains the profile assignment.
-Empty numeric fields inherit. To override warning exclusions, switch off **Inherit
-warning exclusions** and select the warnings to suppress; an empty selection then
-explicitly enables every warning.
+Empty numeric fields inherit. Selecting warnings to suppress automatically switches
+off **Inherit warning exclusions**. Turn inheritance back on to use the parent's
+list; an empty selection with inheritance off explicitly enables every warning.
+
+A custom typical/p95 response limit also becomes the corresponding occasional-delay
+limit when no occasional-delay value is explicitly configured anywhere in the
+inheritance chain. For example, a thermostat profile with response limits of
+1500/25000 ms no longer retains the hidden 200/500 ms yellow boundaries. Set an
+explicit occasional-delay value if an earlier yellow warning is wanted. Without
+custom response limits, the original built-in warning boundaries remain in effect.
+
+**Device offline** excludes the diagnostic availability warning (and a duplicate
+silent-router warning while offline). **Device not answering** excludes no-answer
+warnings and health-window silence; retry and report-loss warnings remain enabled
+unless separately excluded. Device availability and individual failed test results
+remain visible as facts. Network-test answer counts also remain factual when their
+warning is excluded.
 
 Inheritance: built-in defaults → global values → profile → device overrides.
 Settings are stored in Home Assistant and addressed by IEEE, so renaming a device
@@ -87,8 +100,38 @@ wake-up tests continue to wait for the device's own report.
    profile, and monitor `bridge/request/z2m_timing` and device probe traffic.
 6. Run a manual test on an excluded device. Exercise a battery wake-up test separately.
 7. Clear an override and delete a profile; verify the documented inheritance behavior.
+8. Keep the settings section expanded while changing profiles, editing values,
+   receiving telemetry and saving. Check that edits and expansion are retained.
+9. Assign response limits of 1500/25000 ms to thermostats with empty occasional-delay
+   fields. Compare actual readings against the effective limits. Check overview,
+   device, map and history, then configure an explicit earlier yellow boundary.
+10. Exclude **Device offline** / **Device not answering** and check that other
+    warnings still work and the raw failures and availability remain visible.
 
 Automated software tests cover policy validation, inheritance, persistence, untouched
 raw history, thresholds, WebSocket configuration, form submission, map signal tones
 and automatic-probe exclusions with manual tests still allowed. Physical-device
 behavior must be verified in the target HA/Zigbee2MQTT installation.
+
+## UI regression fixes
+
+The settings fold previously used the selected profile as its identity, so changing
+profiles or saving a new one collapsed it. Its identity is now stable; paints capture
+the current fold state before replacing markup and ignore queued toggle events from
+replaced elements. Form edits survive these paints.
+
+Warning selections previously remained inherited unless the inheritance switch was
+changed separately, silently discarding the selected exclusions on save. Selection
+changes now override inheritance automatically, with readable warning labels.
+
+Regression coverage includes these form events and delayed toggles, thermostat
+profile reassessment in overview/device/history without modifying raw statistics,
+independent failure exclusions, preserved retry/loss warnings, and full simulated
+network-test runs using the device policy. Focus-error regressions for device,
+network and wake-up tests remain part of the panel suite. These checks do not claim
+that the target Firefox session or physical thermostats have been verified.
+
+Local validation of these fixes: the complete Python suite passed (280 tests), the
+panel harness passed 959 checks, the map harness passed 243 checks, and the timing
+extension harness passed 121 checks. The naming checks also passed. All are software
+tests; no physical Home Assistant/Zigbee2MQTT acceptance run was performed.

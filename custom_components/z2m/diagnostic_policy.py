@@ -23,7 +23,19 @@ FIELDS = {
 }
 WARNINGS = ["slow", "watch", "failing", "unreliable", "losing_reports", "held_back", "slow_route",
             "route_unstable", "path_varies", "far", "behind_weak_relay", "link_retries", "weak_signal",
-            "dup_repeats", "rejoins", "address_changes", "silent"]
+            "dup_repeats", "rejoins", "address_changes", "silent", "offline", "not_answering"]
+WARNING_LABELS = {
+    "slow": "Slow to answer", "watch": "Slow at times",
+    "failing": "Many failed commands", "unreliable": "Failed commands or retries",
+    "losing_reports": "Lost reports", "held_back": "Reports held back",
+    "slow_route": "Behind a slow relay", "route_unstable": "Route keeps changing",
+    "path_varies": "Messages use different relays", "far": "Too many hops",
+    "behind_weak_relay": "Behind a weak relay", "link_retries": "Coordinator retries",
+    "weak_signal": "Weak signal", "dup_repeats": "Repeated messages",
+    "rejoins": "Left and rejoined", "address_changes": "Changed network address",
+    "silent": "Router silent since health reset", "offline": "Device offline",
+    "not_answering": "Device not answering",
+}
 PRESETS = {"routers": "Dedicated routers", "plugs": "Smart plugs", "lights": "Lights",
            "presence": "Motion and presence sensors", "temperature": "Temperature sensors",
            "thermostats": "Thermostats"}
@@ -86,22 +98,34 @@ def validate(value):
         if settings["failed_pct"] > settings["failing_pct"]:
             raise ValueError("Severe failure threshold must not be below the failure threshold")
     for profile in result["profiles"].values():
-        resolve_value = {**resolve(result, None), **profile["settings"]}
+        resolve_value = _resolve_layers(result["defaults"], profile["settings"])
         if resolve_value["watch_ms"] > resolve_value["response_ms"] or resolve_value["watch_p95_ms"] > resolve_value["response_p95_ms"] or resolve_value["failed_pct"] > resolve_value["failing_pct"]:
             raise ValueError("Inconsistent profile thresholds")
     return result
 
 
+def _resolve_layers(*layers):
+    overrides = {key: value for layer in layers for key, value in layer.items()}
+    settings = {"custom_min_samples": "min_samples" in overrides,
+                **{k: v[0] for k, v in FIELDS.items()}, "background": True,
+                "excluded_warnings": [], **overrides}
+    # A configured acceptable response time must not retain a hidden, lower yellow
+    # threshold. Explicit occasional-delay settings still inherit independently.
+    for watch, response in (("watch_ms", "response_ms"), ("watch_p95_ms", "response_p95_ms")):
+        if response in overrides and watch not in overrides:
+            settings[watch] = settings[response]
+    return deepcopy(settings)
+
+
 def resolve(config, ieee):
     device = config["devices"].get(ieee, {})
     profile = config["profiles"].get(device.get("profile"), {})
-    return deepcopy({"custom_min_samples": any("min_samples" in layer for layer in (config["defaults"], profile.get("settings", {}), device.get("settings", {}))), **{k: v[0] for k, v in FIELDS.items()}, "background": True, "excluded_warnings": [],
-                     **config["defaults"], **profile.get("settings", {}), **device.get("settings", {})})
+    return _resolve_layers(config["defaults"], profile.get("settings", {}), device.get("settings", {}))
 
 
 def describe(config):
     return {**deepcopy(config), "fields": {k: {"default": v[0], "min": v[1], "max": v[2], "label": v[3]} for k, v in FIELDS.items()},
-            "warnings": WARNINGS.copy()}
+            "warnings": WARNINGS.copy(), "warning_labels": WARNING_LABELS.copy()}
 
 
 def minimum(settings, legacy):

@@ -9364,8 +9364,12 @@ class Z2MPanel extends HTMLElement {
         assigned_devices: Object.entries(cfg.devices).filter(([, d]) => d.profile === target).map(([id]) => id),
       }),
     }, schema: [] }));
-    const base = { ...Object.fromEntries(Object.entries(cfg.fields).map(([k, f]) => [k, f.default])),
-      background: true, ...cfg.defaults, ...(device && cfg.profiles[spec.data.profile] ? cfg.profiles[spec.data.profile].settings : {}) };
+    if (spec.warningSelection === undefined) spec.warningSelection = JSON.stringify(spec.data.excluded_warnings);
+    spec.changed = (data) => {
+      const selected = JSON.stringify(data.excluded_warnings);
+      if (selected !== spec.warningSelection) data.inherit_warnings = false;
+      spec.warningSelection = selected;
+    };
     spec.schema = [
       ...(device ? [{ name: 'profile', selector: { select: { options: [{ value: 'none', label: 'Global defaults' }, ...options] } } }]
         : target === 'defaults' ? [] : [
@@ -9375,12 +9379,26 @@ class Z2MPanel extends HTMLElement {
       ...Object.entries(cfg.fields).map(([name, f]) => ({ name, selector: { number: { min: f.min, max: f.max, mode: 'box', step: ['min_samples', 'max_hops', 'rejoins', 'route_changes', 'min_lqi'].includes(name) ? 1 : 0.1 } } })),
       { name: 'background', selector: { select: { options: [{ value: 'inherit', label: 'Inherit' }, { value: 'on', label: 'Enabled' }, { value: 'off', label: 'Disabled' }] } } },
       { name: 'inherit_warnings', selector: { boolean: {} } },
-      { name: 'excluded_warnings', selector: { select: { multiple: true, options: cfg.warnings.map((value) => ({ value, label: value.replaceAll('_', ' ') })) } } },
+      { name: 'excluded_warnings', selector: { select: { multiple: true, options: cfg.warnings.map((value) => ({ value, label: cfg.warning_labels?.[value] || value.replaceAll('_', ' ') })) } } },
     ];
     spec.label = (field) => cfg.fields[field.name]?.label || ({ profile: 'Diagnostic profile', profile_name: 'Profile name', assigned_devices: 'Assign this profile to devices', background: 'Automatic background checks', inherit_warnings: 'Inherit warning exclusions', excluded_warnings: 'Warnings to exclude' }[field.name]);
-    spec.helper = (field) => cfg.fields[field.name] ? `Leave empty to inherit (${base[field.name]}).` : undefined;
-    return `<details class="dg-sec" data-latfold="policy-${esc(target)}"${this._lat.open[`policy-${target}`] ? ' open' : ''}><summary>${ieee ? 'Diagnostic settings for this device' : 'Thresholds and profiles'}</summary>
-      <p class="note">Empty values inherit global defaults or the selected profile. Warning exclusions affect evaluation only; measurements and history are retained. Background preferences apply to automatic checks; manual tests remain available.</p>
+    spec.helper = (field) => {
+      if (!cfg.fields[field.name]) return undefined;
+      const inherited = { ...(!device && target === 'defaults' ? {} : cfg.defaults),
+        ...(device && cfg.profiles[spec.data.profile] ? cfg.profiles[spec.data.profile].settings : {}) };
+      const base = { ...Object.fromEntries(Object.entries(cfg.fields).map(([k, f]) => [k, f.default])), ...inherited };
+      for (const [watch, response] of [['watch_ms', 'response_ms'], ['watch_p95_ms', 'response_p95_ms']]) {
+        if (inherited[response] !== undefined && inherited[watch] === undefined) base[watch] = base[response];
+      }
+      const response = { watch_ms: 'response_ms', watch_p95_ms: 'response_p95_ms' }[field.name];
+      if (response && inherited[field.name] === undefined && num(spec.data[response]) !== null) {
+        return `Leave empty to follow the response limit (${spec.data[response]}).`;
+      }
+      return `Leave empty to inherit (${base[field.name]}).`;
+    };
+    const fold = ieee ? `policy-${ieee}` : 'policy-settings';
+    return `<details class="dg-sec" data-latfold="${esc(fold)}"${this._lat.open[fold] ? ' open' : ''}><summary>${ieee ? 'Diagnostic settings for this device' : 'Thresholds and profiles'}</summary>
+      <p class="note">Empty values inherit global defaults or the selected profile. An unspecified occasional-delay limit follows a custom response limit unless explicitly set in the inherited settings. Selecting warning exclusions overrides inherited exclusions; measurements and history are retained. Background preferences apply to automatic checks; manual tests remain available.</p>
       ${!ieee ? '<ha-form data-form="policy:target"></ha-form>' : ''}<ha-form data-form="${esc(key)}"></ha-form>
       ${this._policyError ? `<ha-alert alert-type="error">${esc(this._policyError)}</ha-alert>` : ''}
       <ha-button data-act="policysave" data-policy="${esc(target)}"${this._policyBusy ? ' disabled' : ''}>Save diagnostic settings</ha-button>
@@ -9624,10 +9642,11 @@ class Z2MPanel extends HTMLElement {
     if (!t || (!t.running && !t.error && !(t.results && t.results.length))) return '';
     const total = t.total || 3;
     const res = t.results || [];
+    const excludeNoAnswer = (m?.lat?.policy?.excluded_warnings || []).includes('not_answering');
     const slots = Array.from({ length: total }, (_, i) => {
       if (i < res.length) {
         const p = this._latPingText(res[i]);
-        return `<span class="dg-slot${p.bad ? ' bad' : ''}">${esc(p.text)}</span>`;
+        return `<span class="dg-slot${p.bad && !excludeNoAnswer ? ' bad' : ''}">${esc(p.text)}</span>`;
       }
       return t.running && i === res.length
         ? '<span class="dg-slot now">\u2026</span>' : '<span class="dg-slot wait">\u00a0</span>';
@@ -9667,11 +9686,15 @@ class Z2MPanel extends HTMLElement {
     const retried = ok.filter((x) => x.retried).length;
     const waited = res.map((x) => num(x && x.waited_ms) || 0).filter((w) => w >= 1000);
     const scanned = res.some((x) => x && x.scan);
+    const policy = m.lat?.policy;
+    const excluded = policy?.excluded_warnings || [];
+    const slowLimit = policy?.response_ms ?? 1000;
+    const quickLimit = policy?.watch_ms ?? 150;
     let line;
     if (!ok.length) line = `No answer to any of the ${res.length} messages.`;
     else if (missed) line = `Answered ${ok.length} of ${res.length}; ${plural(missed, 'message')} got no answer.`;
-    else if (typical <= 150) line = `Answers quickly: typically ${fmtMs(typical)}.`;
-    else if (typical <= (m.lat?.policy?.response_ms ?? 1000)) line = `Answers, a little slowly: typically ${fmtMs(typical)}.`;
+    else if (typical < quickLimit || (!policy && typical === quickLimit)) line = `Answers quickly: typically ${fmtMs(typical)}.`;
+    else if (typical < slowLimit || (!policy && typical === slowLimit)) line = `Answers, a little slowly: typically ${fmtMs(typical)}.`;
     else line = `Answers slowly: typically ${fmtMs(typical)}.`;
     if (retried) line += ` ${retried} of ${ok.length} needed a radio retry.`;
     if (waited.length) {
@@ -9685,12 +9708,16 @@ class Z2MPanel extends HTMLElement {
     if (pickup.length) {
       line += ` Zigbee2MQTT took up to ${fmtMs(Math.max(...pickup))} to pick up the requests (it was busy, for example just after a restart); that is not the device's time either.`;
     }
-    const policy = m.lat?.policy;
-    const excluded = policy?.excluded_warnings || [];
-    const slowLimit = policy?.response_ms ?? 1000;
-    const hot = (missed > 0 && !excluded.includes('failing') && !excluded.includes('unreliable')
-      && (!policy || (res.length >= policy.min_samples && missed / res.length * 100 >= policy.failed_pct)))
-      || (typical !== null && typical > slowLimit && !excluded.includes('slow') && (!policy || ok.length >= policy.min_samples));
+    const enough = !policy?.custom_min_samples || res.length >= policy.min_samples;
+    const failures = missed > 0 && !excluded.includes('not_answering');
+    const failing = failures && missed / res.length * 100 >= (policy?.failing_pct ?? 50);
+    const unreliable = !failing && ((failures && missed / res.length * 100 >= (policy?.failed_pct ?? 0))
+      || (retried > 0 && policy && retried / res.length * 100 >= policy.retry_pct));
+    const p95 = ms.length ? ms[Math.ceil(ms.length * 0.95) - 1] : null;
+    const slow = typical !== null && (policy ? typical >= slowLimit || p95 >= policy.response_p95_ms : typical > slowLimit);
+    const watch = typical !== null && policy && !slow && (typical >= quickLimit || p95 >= policy.watch_p95_ms);
+    const hot = enough && ((failing && !excluded.includes('failing')) || (unreliable && !excluded.includes('unreliable'))
+      || (slow && !excluded.includes('slow')) || (watch && !excluded.includes('watch')));
 
     // The link the device's own messages use: straight to the coordinator, or a relay.
     const p = this._latPath(m.lat ? m : { lat: null });
@@ -9716,7 +9743,9 @@ class Z2MPanel extends HTMLElement {
     }
 
     let advice;
-    if (missed) {
+    if (missed && excluded.includes('not_answering')) {
+      advice = '';
+    } else if (missed) {
       const kind = (res.find((x) => x && !x.ok) || {}).error;
       const help = LAT_FAIL_HELP[kind] || LAT_FAIL_HELP.other;
       advice = help ? `${help.meaning} ${help.mains}` : linkTip;
@@ -9768,6 +9797,7 @@ class Z2MPanel extends HTMLElement {
     const ui = this._lat.ui;
     const el = this._dgEl;
     if (!ui.layer || !el) return;
+    this._latRememberFolds(el);
     const html = this._diagLayerInner(model || this._latModel());
     if (html === this._dgPainted) return;
     this._dgPainted = html;
@@ -10272,7 +10302,7 @@ class Z2MPanel extends HTMLElement {
     m.lostFlag = m.reasons.some((r) => r.kind === 'losing_reports');
     const rt = lat && lat.rt;
     m.answers = m.mains && rt && rt.n > 0 ? fmtMs(rt.p50) : null;
-    m.slow = !!lat && (lat.flags || []).includes('slow');
+    m.slow = !!lat && (lat.flags || []).includes('slow') && !(lat.policy?.excluded_warnings || []).includes('slow');
     m.sentence = this._diagCause(m);
     return m;
   }
@@ -10288,7 +10318,12 @@ class Z2MPanel extends HTMLElement {
     const out = [];
     const add = (w, text, extra) => out.push({ w, text, ...extra });
     const lat = m.lat || {};
-    const flags = new Set(lat.flags || []);
+    const excluded = new Set(lat.policy?.excluded_warnings || []);
+    const flags = new Set((lat.flags || []).filter((flag) => !excluded.has(flag)));
+    if (excluded.has('not_answering')) {
+      flags.delete('failing');
+      if (!(lat.rt?.attempts > 0 && lat.rt.retried / lat.rt.attempts * 100 >= (lat.policy?.retry_pct ?? 20))) flags.delete('unreliable');
+    }
     const rt = lat.rt || null;
     const rx = lat.rx || null;
     const route = lat.route || null;
@@ -10343,7 +10378,7 @@ class Z2MPanel extends HTMLElement {
     }
     // Since the backend splits flags from notes, these three are only observations; an
     // older backend still sends them as flags, which keeps the earlier wording and tier.
-    const notes = new Set(lat.notes || []);
+    const notes = new Set((lat.notes || []).filter((note) => !excluded.has(note)));
     const seen = (k) => flags.has(k) || notes.has(k);
     const soft = (k) => notes.has(k) && !flags.has(k);
     if (seen('route_unstable')) {
@@ -10417,7 +10452,12 @@ class Z2MPanel extends HTMLElement {
     if (hc && (hc.network_address_changes || 0) > 0 && !(lat.policy?.excluded_warnings || []).includes('address_changes')) {
       add(20, `Changed network address ${timesText(hc.network_address_changes)}.`, { short: 'Changed address' });
     }
-    if (silent && !(lat.policy?.excluded_warnings || []).includes('silent')) add(70, 'Router silent since the last health reset.', { short: 'Silent' });
+    if (m.dev?.availability === 'offline' && !excluded.has('offline')) {
+      add(75, 'Zigbee2MQTT reports this device as offline.', { kind: 'offline', short: 'Offline' });
+    }
+    if (silent && !excluded.has('silent') && !excluded.has('not_answering') && !(m.dev?.availability === 'offline' && excluded.has('offline'))) {
+      add(70, 'Router silent since the last health reset.', { kind: 'silent', short: 'Silent' });
+    }
     return out.sort((a, b) => b.w - a.w);
   }
 
@@ -10457,6 +10497,7 @@ class Z2MPanel extends HTMLElement {
    */
   _latFailHelp(m, always) {
     const lat = m.lat || {};
+    if ((lat.policy?.excluded_warnings || []).includes('not_answering')) return [];
     const errs = lat.rt && lat.rt.errors;
     if (!errs || typeof errs !== 'object') return [];
     const flags = new Set(lat.flags || []);
@@ -10499,7 +10540,7 @@ class Z2MPanel extends HTMLElement {
     if (L.error && !L.data) return '';
     let prog = '';
     if (T.running || T.finished) {
-      const good = T.results.filter((x) => !x.bad).length;
+      const good = T.results.filter((x) => x.answeredAll ?? !x.bad).length;
       const bad = T.results.length - good;
       let head;
       if (T.running) {
@@ -10661,6 +10702,13 @@ class Z2MPanel extends HTMLElement {
     }
   }
 
+  _latRememberFolds(root) {
+    if (!root) return;
+    for (const el of root.querySelectorAll('[data-latfold]')) {
+      this._lat.open[el.dataset.latfold] = !!el.open;
+    }
+  }
+
   /** Fold state and the background switch; once per element, so a patch is cheap. */
   _wireLatency(root) {
     const r = root || this.shadowRoot;
@@ -10707,6 +10755,8 @@ class Z2MPanel extends HTMLElement {
       el._z2mLat = true;
       const key = el.dataset.latfold;
       el.addEventListener('toggle', () => {
+        // A queued toggle from an element replaced by a live update is obsolete.
+        if (!Array.from(r.querySelectorAll('[data-latfold]')).includes(el)) return;
         this._lat.open[key] = !!el.open;
       });
     });
@@ -10762,7 +10812,7 @@ class Z2MPanel extends HTMLElement {
   }
 
   /** Answered n of m, median of the answers: one line per tested device. */
-  _latPingSummary(results) {
+  _latPingSummary(results, policy = null) {
     const list = Array.isArray(results) ? results : [];
     const ok = list.filter((x) => x && x.ok && num(x.ms) !== null)
       .map((x) => Number(x.ms)).sort((a, b) => a - b);
@@ -10770,12 +10820,13 @@ class Z2MPanel extends HTMLElement {
     const mid = ok.length
       ? (ok.length % 2 ? ok[(ok.length - 1) / 2] : (ok[ok.length / 2 - 1] + ok[ok.length / 2]) / 2)
       : null;
-    if (!n) return { text: 'No result', bad: true };
-    if (!ok.length) return { text: 'No answer', bad: true };
+    if (!n) return { text: 'No result', bad: true, answeredAll: false };
+    const bad = policy ? this._diagTestVerdict(list, { lat: { policy } }, {}).hot : ok.length < n;
+    if (!ok.length) return { text: 'No answer', bad, answeredAll: false };
     if (ok.length < n) {
-      return { text: `${ok.length} of ${n} answered, typically ${fmtMs(mid)}`, bad: true };
+      return { text: `${ok.length} of ${n} answered, typically ${fmtMs(mid)}`, bad, answeredAll: false };
     }
-    return { text: `${fmtMs(mid)} typical`, bad: false };
+    return { text: `${fmtMs(mid)} typical`, bad, answeredAll: true };
   }
 
   /** Test now: every online mains-powered device, strictly one after another. */
@@ -10805,8 +10856,9 @@ class Z2MPanel extends HTMLElement {
         this._syncLatProg();
         try {
           const res = await this._call('z2m/latency/probe', { device: dev.ieee_address, count: 3 });
-          const s = this._latPingSummary(Array.isArray(res) ? res : res && res.results);
-          T.results.push({ name: T.current, text: s.text, bad: s.bad });
+          const policy = L.data?.policies?.[dev.ieee_address] || L.data?.devices?.[dev.ieee_address]?.policy;
+          const s = this._latPingSummary(Array.isArray(res) ? res : res && res.results, policy);
+          T.results.push({ name: T.current, text: s.text, bad: s.bad, answeredAll: s.answeredAll });
         } catch (err) {
           if (this._latMissing(err) || (err && err.code === 'unauthorized')) {
             T.error = this._latMissing(err)
@@ -11125,6 +11177,7 @@ class Z2MPanel extends HTMLElement {
     if (this._view.name !== 'device') return;
     const d = this._dev(this._view.ieee);
     if (!d) return;
+    this._latRememberFolds(this.shadowRoot.getElementById('latbox'));
     this._latPatch('latbox', this._latDevInner(d), '_lastLatDev');
   }
 
