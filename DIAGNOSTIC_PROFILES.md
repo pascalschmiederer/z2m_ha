@@ -1,7 +1,7 @@
 # Configurable device diagnostics (Issue #1)
 
 Experimental branch: `feature/device-diagnostic-profiles`.
-Manifest test version: `1.20.0b1`.
+Manifest test version: `1.20.0b2`.
 
 Known gaps remain in manual test assessment: the network-test summary does not yet
 apply device policies, individual-test failure exclusions are coupled, and the quick
@@ -13,21 +13,21 @@ acceptance of Issue #1.
 HACS supports public GitHub repositories, not an internal Forgejo remote. The local
 manifest version alone does not publish an installable HACS version.
 
-For installation through the HACS version picker:
+Every push to `dev` or `feature/device-diagnostic-profiles` on GitHub is published as
+a **pre-release** by `.github/workflows/dev-release.yml`, provided the JavaScript and
+naming tests pass. It gets the next free version (`v1.20.0b2`, `v1.20.0b3`, ...); any
+further bump lives on the tag only, so the branch's own manifest keeps its version. GitHub
+Actions must be enabled once in the fork's **Actions** tab.
 
-1. Publish this branch's committed contents in a public GitHub repository/fork.
-2. Create a tag such as `v1.20.0b1` at the versioned commit, and publish a GitHub
-   release for that tag marked **pre-release**, rather than a stable release.
-3. Configure HACS to use that GitHub repository as a custom repository of type
-   **Integration**. The upstream repository will not contain this local branch.
-4. Open the repository in HACS, update its information, then choose **Redownload →
-   Need a different version?** and select the published test version. If the client
-   offers a beta-version switch, enable it to expose pre-releases.
-5. Restart Home Assistant and reload the browser.
+1. In HACS, add `https://github.com/pascalschmiederer/z2m_ha` as a custom repository
+   of type **Integration**. The upstream repository does not contain these builds.
+2. Open it, choose **Redownload → Need a different version?** and select the test
+   version. If the client offers a beta-version switch, enable it to expose
+   pre-releases and be told about new ones.
+3. Restart Home Assistant and reload the browser.
 
-An arbitrary feature branch is not offered by the normal HACS version picker.
-Publishing the manifest change does not itself create a tag or release. To test
-directly from Forgejo, use the manual installation below instead.
+HACS offers releases, not arbitrary branches. To test directly from Forgejo, use the
+manual installation below instead.
 
 References: [HACS Git-provider support](https://www.hacs.xyz/docs/faq/other_git_providers/)
 and [HACS version selection](https://www.hacs.xyz/docs/use/repositories/dashboard/#downloading-a-specific-version-of-a-repository).

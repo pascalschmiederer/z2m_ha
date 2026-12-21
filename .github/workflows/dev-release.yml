@@ -1,0 +1,53 @@
+name: Dev release
+
+# HACS cannot install an arbitrary branch, only releases. Every push to a dev branch
+# therefore becomes a pre-release that can be picked in HACS.
+on:
+  push:
+    branches:
+      - dev
+      - feature/device-diagnostic-profiles
+
+permissions:
+  contents: write
+
+# One at a time across all branches: two runs must not pick the same version.
+concurrency:
+  group: dev-release
+
+jobs:
+  release:
+    name: publish pre-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # all tags, to find the next free version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test
+        run: |
+          node --check custom_components/z2m/panel/z2m-panel.js
+          node --check custom_components/z2m/panel/z2m-map.js
+          node --check custom_components/z2m/z2m_ha_lqi.js
+          node --check custom_components/z2m/z2m_ha_timing.js
+          node tests/render.test.mjs
+          node tests/map.test.mjs
+          node tests/timing.test.mjs
+          python3 tests/naming.test.py
+          python3 -m compileall -q custom_components/z2m
+      - name: Tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(git tag --list | python3 tools/dev_version.py)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The version bump lives on the tag only; the branch is not touched.
+          git commit --allow-empty -m "Dev build $version" custom_components/z2m/manifest.json
+          git tag "v$version"
+          git push origin "refs/tags/v$version"
+          gh release create "v$version" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "Zigbee_DEV_Pascal $version" \
+            --notes "Automatic test build of \`$GITHUB_REF_NAME\` at $GITHUB_SHA."
