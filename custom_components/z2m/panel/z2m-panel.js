@@ -3706,7 +3706,7 @@ class Z2MPanel extends HTMLElement {
       case 'options':
         return 'Options';
       default:
-        return 'Zigbee';
+        return 'Zigbee_DEV_Pascal';
     }
   }
 

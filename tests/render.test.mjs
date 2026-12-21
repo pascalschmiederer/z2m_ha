@@ -838,7 +838,7 @@ const headlines = () =>
 console.log('=== built from HA components, not lookalikes ===');
 check('renders', html().length > 800);
 check('hosted in hass-subpage', html().includes('<hass-subpage'));
-check('subpage titled Zigbee', html().includes('header="Zigbee"'));
+check('subpage carries the development name', html().includes('header="Zigbee_DEV_Pascal"'));
 check('top level backs out to the integration page, never the blanket /config',
   html().includes(' back-path="/config/integrations/integration/z2m"') && !html().includes(' main-page'));
 check('uses ha-card', html().includes('<ha-card'));
@@ -1025,7 +1025,7 @@ withoutElement('hass-subpage', () => {
   check('hass-subpage missing: falls back to plain chrome',
     html().includes('class="toolbar"') && html().includes('class="maintitle"')
       && !html().includes('<hass-subpage'));
-  check('hass-subpage missing: title still shown', html().includes('>Zigbee</div>'));
+  check('hass-subpage missing: title still shown', html().includes('>Zigbee_DEV_Pascal</div>'));
   check('hass-subpage missing: refresh is still HA\u2019s ha-icon-button',
     html().includes('<ha-icon-button id="reload"'));
   check('hass-subpage missing: primary actions stay in the card, not a corner',

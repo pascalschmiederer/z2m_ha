@@ -18,6 +18,7 @@ from custom_components.z2m.const import (
     CONF_LABEL_ID,
     DOMAIN,
     LABEL_NAME,
+    NAME,
     PANEL_URL_PATH,
 )
 from custom_components.z2m.repairs import async_create_fix_flow
@@ -38,7 +39,7 @@ async def test_the_config_flow_asks_for_the_base_topic_and_allows_one_entry(
         )
         await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "Zigbee"
+    assert result["title"] == NAME
     assert result["data"] == {CONF_BASE_TOPIC: "garage-zigbee"}
 
     again = await hass.config_entries.flow.async_init(
@@ -59,8 +60,10 @@ async def test_the_entry_puts_the_panel_the_card_and_the_label_in_place_and_take
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    assert entry.title == NAME
     assert entry.state is ConfigEntryState.LOADED
     panel = hass.data["frontend_panels"][PANEL_URL_PATH]
+    assert panel.sidebar_title == NAME
     assert panel.config_panel_domain == DOMAIN, "the Configure button opens the panel"
     assert any(CARD_JS in url for url in hass.data["frontend_extra_module_url"].urls), (
         "the map card is a dashboard resource"
@@ -138,3 +141,12 @@ def test_a_release_without_the_safe_area_option_still_registers_the_panel() -> N
         assert _safe_area_kwargs() == {}
     with patch("custom_components.z2m.panel_custom.async_register_panel", new_release):
         assert _safe_area_kwargs() == {"handle_safe_area": True}
+
+
+async def test_dev_name_preserves_a_user_chosen_entry_title(hass, mqtt):
+    entry = MockConfigEntry(domain=DOMAIN, title="My kitchen network", data={CONF_BASE_TOPIC: "zigbee2mqtt"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.title == "My kitchen network"
+    assert await hass.config_entries.async_unload(entry.entry_id)

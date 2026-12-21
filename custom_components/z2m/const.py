@@ -1,6 +1,7 @@
 """Constants for the Zigbee (Zigbee2MQTT) panel integration."""
 
 DOMAIN = "z2m"
+NAME = "Zigbee_DEV_Pascal"
 
 CONF_BASE_TOPIC = "base_topic"
 DEFAULT_BASE_TOPIC = "zigbee2mqtt"
@@ -20,7 +21,7 @@ PANEL_JS = "z2m-panel.js"
 # static path, so `type: custom:z2m-map-card` works on any dashboard without the
 # operator adding a Lovelace resource by hand.
 CARD_JS = "z2m-map.js"
-SIDEBAR_TITLE = "Zigbee"
+SIDEBAR_TITLE = NAME
 SIDEBAR_ICON = "mdi:zigbee"  # the icon HA itself uses for Zigbee, e.g. in smlight
 
 # Sidebar shortcut to Home Assistant's OWN Z-Wave page. zwave_js registers no panel

@@ -1,8 +1,9 @@
-# Zigbee for Home Assistant (Zigbee2MQTT)
+# Zigbee_DEV_Pascal
 
 A custom Home Assistant integration for managing and diagnosing a Zigbee2MQTT
-network. It adds a **Zigbee** sidebar entry, a dashboard behind
-*Settings → Devices & Services → Zigbee → Configure*, and a network-map card for
+network. Its HACS name is **Zigbee (Zigbee2MQTT)_DEV_Pascal**. It adds a
+**Zigbee_DEV_Pascal** sidebar entry, a dashboard behind
+*Settings → Devices & Services → Zigbee_DEV_Pascal → Configure*, and a network-map card for
 Home Assistant dashboards.
 
 Zigbee2MQTT continues to run the Zigbee network. This integration communicates with it
@@ -20,6 +21,12 @@ per-device settings, reconfigure it, re-interview it, check firmware, remove it,
 open the network for pairing. That is what this integration adds.
 
 ## Status
+
+The development suffix identifies this test build in HACS, the integration picker,
+sidebar and panel. Existing entries with the original default title are renamed
+on setup; custom entry titles are preserved. The integration domain and directory
+remain `z2m`, so this is a replacement test build, not a second integration for
+parallel installation.
 
 The integration manifest declares test version **1.20.0b1**. This checkout contains
 unreleased work on `feature/device-diagnostic-profiles`: configurable diagnostic
@@ -63,12 +70,12 @@ until enabled in Diagnostics settings; basic device management does not require 
 **Manually**: copy `custom_components/z2m` into your `<config>/custom_components/`
 and restart.
 
-Then *Settings → Devices & Services → Add integration → **Zigbee***. The only
+Then *Settings → Devices & Services → Add integration → **Zigbee_DEV_Pascal***. The only
 question is the MQTT base topic, which must match `mqtt.base_topic` in your
 Zigbee2MQTT `configuration.yaml` (default `zigbee2mqtt`).
 
-To open it afterwards, choose **Zigbee** in the sidebar or
-*Settings → Devices & Services → Zigbee → Configure*. The panel URL is `/z2m`.
+To open it afterwards, choose **Zigbee_DEV_Pascal** in the sidebar or
+*Settings → Devices & Services → Zigbee_DEV_Pascal → Configure*. The panel URL is `/z2m`.
 The integration supports one configuration entry and one MQTT base topic per Home
 Assistant instance.
 

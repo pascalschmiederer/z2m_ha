@@ -24,6 +24,7 @@ from .const import (
     CONF_BASE_TOPIC,
     DEFAULT_BASE_TOPIC,
     DOMAIN,
+    NAME,
     PANEL_JS,
     PANEL_URL_PATH,
     SIDEBAR_ICON,
@@ -50,6 +51,9 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    # Upgrade only the old default title; preserve names chosen by the user.
+    if entry.title == "Zigbee":
+        hass.config_entries.async_update_entry(entry, title=NAME)
     base_topic = entry.data.get(CONF_BASE_TOPIC, DEFAULT_BASE_TOPIC)
 
     data = Z2MData(hass, base_topic)
