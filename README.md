@@ -28,7 +28,7 @@ on setup; custom entry titles are preserved. The integration domain and director
 remain `z2m`, so this is a replacement test build, not a second integration for
 parallel installation.
 
-The integration manifest declares test version **1.20.0b2**. This checkout contains
+The integration manifest declares test version **1.20.0b3**. This checkout contains
 unreleased work on `feature/device-diagnostic-profiles`: configurable diagnostic
 thresholds, profiles, warning exclusions and automatic-check preferences per device,
 as well as the manual-test focus fix.
