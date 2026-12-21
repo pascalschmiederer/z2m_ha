@@ -147,6 +147,28 @@ ZERO_IEEE = "0x0000000000000000"
 ACCESS_WRITE_ONLY = 2
 
 
+def _accept_restored_network(znp: Any) -> None:
+    """Let zigpy-znp start on a coordinator that reports its network as restored.
+
+    Some Z-Stack firmware answers the start request with NetworkRestored: the
+    existing network is back up, which is what a scan wants. zigpy-znp (1.1.2
+    included) takes every status but Success and FormationFailure for a failed
+    start, so that one answer is handed on as Success. It still waits for the
+    coordinator to report that it is running, so a real failure is not hidden.
+    """
+    from zigpy_znp.commands.app_config import BDBCommissioningStatus
+
+    request_callback_rsp = znp.request_callback_rsp
+
+    async def request(**kwargs: Any) -> Any:
+        rsp = await request_callback_rsp(**kwargs)
+        if getattr(rsp, "Status", None) is BDBCommissioningStatus.NetworkRestored:
+            return rsp.replace(Status=BDBCommissioningStatus.Success)
+        return rsp
+
+    znp.request_callback_rsp = request
+
+
 class Z2MError(Exception):
     """Zigbee2MQTT refused a request, or never answered one."""
 
@@ -3170,6 +3192,7 @@ class Z2MData:
         app = controller_cls({"device": {"path": serial}})
         await app.connect()
         try:
+            _accept_restored_network(app._znp)
             await app.start_network(read_only=True)
             raw = await app.energy_scan(
                 channels=channels_t.ALL_CHANNELS,
