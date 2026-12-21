@@ -2499,6 +2499,151 @@ p._go({ name: 'device', ieee: D(4) });
 await tick(40);
 check('so does moving on to another device', lat.wakeUnsubs === 1 && !hasSub(wakeTopic)
   && !flat().includes('Waiting for the device') && p._wakeTimer === null);
+
+console.log('=== diagnostics: focus restoration must not interrupt tests ===');
+{
+  const showTest = async (action, pane = false) => {
+    p.shadowRoot.activeElement = null;
+    p._go({ name: 'dashboard' });
+    await tick(20);
+    const n = action === 'latwake' ? 2 : 5;
+    if (action === 'lattest' || pane) {
+      go('diagnostics');
+      await tick(80);
+      if (pane) await openPane(n);
+    } else {
+      p._go({ name: 'device', ieee: D(n) });
+      await tick(80);
+    }
+    return pane ? inLayer(action) : find('data-act', action);
+  };
+
+  for (const [label, action, pane] of [
+    ['network', 'lattest', false],
+    ['device page', 'latdevtest', false],
+    ['device pane', 'latdevtest', true],
+    ['wake-up page', 'latwake', false],
+    ['wake-up pane', 'latwake', true],
+  ]) {
+    const button = await showTest(action, pane);
+    const focus = El.prototype.focus;
+    let focusFailures = 0;
+    let error = null;
+    sent.length = 0;
+    lat.probeMax = 0;
+    lat.wakeMsgs.length = 0;
+    lat.wakeUnsubs = 0;
+    try {
+      // Mark the clicked host as focused, then fail on the NEW ha-button created
+      // by the patch, just as HA does while its internal button is still null.
+      p.shadowRoot.activeElement = button;
+      El.prototype.focus = function () {
+        if (this.tag === 'ha-button' && this.dataset.fk === button.dataset.fk) {
+          focusFailures += 1;
+          throw new TypeError("can't access property 'focus', this.button is null");
+        }
+        return focus.call(this);
+      };
+      try {
+        await button.onclick();
+        if (action === 'latwake' && hasSub(wakeTopic)) {
+          await armed();
+          const results = [{ ok: true, ms: 40 }, { ok: true, ms: 50 }, { ok: true, ms: 45 }];
+          results.forEach((sample) => push(wakeTopic, { type: 'sample', ...sample }));
+          push(wakeTopic, { type: 'done', reason: 'complete', results });
+        }
+      } catch (err) {
+        error = err;
+      }
+      await tick(40);
+      check(`${label}: focus failures were exercised and did not escape`, focusFailures > 0 && error === null,
+        error && error.message);
+      const probes = sent.filter((m) => m.type === 'z2m/latency/probe');
+      if (action === 'latwake') {
+        const W = p._lat.dev.wake;
+        check(`${label}: the subscription starts despite focus failures`, lat.wakeMsgs.length === 1
+          && lat.wakeMsgs[0].device === D(2) && probes.length === 0);
+        check(`${label}: samples finish the test and release the subscription and timer`,
+          W.state === 'done' && W.samples.length === 3 && !hasSub(wakeTopic)
+          && lat.wakeUnsubs === 1 && p._wakeTimer === null);
+        check(`${label}: the completed result is rendered`, (pane ? layerText() : flat()).includes(
+          'Finished. It answered all 3 questions, typically 45 ms.'));
+      } else {
+        const network = action === 'lattest';
+        const T = network ? p._lat.test : p._lat.dev.test;
+        check(`${label}: every probe is sent in sequence`, lat.probeMax === 1 && (network
+          ? probes.map((m) => m.device).join() === `${D(1)},${D(5)}` && probes.every((m) => m.count === 3)
+          : probes.length === 3 && probes.every((m) => m.device === D(5) && m.count === 1)));
+        check(`${label}: results are kept and running is reset`, !T.running && !T.error
+          && T.results.length === (network ? 2 : 3));
+        check(`${label}: the completed result is rendered`, (pane ? layerText() : flat()).includes(
+          network ? 'Tested 2 devices: 2 answered every time.' : 'Answers quickly: typically 40 ms.'));
+      }
+    } finally {
+      El.prototype.focus = focus;
+      p.shadowRoot.activeElement = null;
+      p._latWakeStop();
+      p._lat.dev.wake = null;
+      clearInterval(p._devTestTick);
+      p._lat.test = p._newLatTest();
+      p._lat.dev.test.running = false;
+    }
+  }
+
+  console.log('=== diagnostics: unexpected errors release test state ===');
+  for (const [label, action, sync, failAt] of [
+    ['network start', 'lattest', '_syncLatProg', 1],
+    ['network progress', 'lattest', '_syncLatProg', 2],
+    ['device start', 'latdevtest', '_syncLatDevice', 1],
+    ['device progress', 'latdevtest', '_syncLatDevice', 2],
+    ['wake-up start', 'latwake', '_syncLatDevice', 1],
+  ]) {
+    const button = await showTest(action);
+    const render = p[sync];
+    let renders = 0;
+    let error = null;
+    sent.length = 0;
+    try {
+      p[sync] = function (...args) {
+        renders += 1;
+        if (renders === failAt) throw new Error('Unexpected test render failure');
+        return render.apply(this, args);
+      };
+      try {
+        await button.onclick();
+      } catch (err) {
+        error = err;
+      }
+      const state = action === 'lattest' ? p._lat.test
+        : action === 'latwake' ? p._lat.dev.wake : p._lat.dev.test;
+      check(`${label}: unexpected errors are reported and release the busy state`, error === null
+        && (action === 'latwake' ? state.state === 'idle' : state.running === false)
+        && state.error === 'Unexpected test render failure');
+      check(`${label}: no further probe is sent after the error`,
+        sent.filter((m) => m.type === 'z2m/latency/probe').length === failAt - 1);
+    } finally {
+      p[sync] = render;
+      p._latWakeStop();
+      p._lat.dev.wake = null;
+      clearInterval(p._devTestTick);
+      p._lat.test = p._newLatTest();
+      p._lat.dev.test.running = false;
+    }
+  }
+
+  const q = new Panel();
+  q.attachShadow({ mode: 'open' });
+  q._hydrate = () => {};
+  q.shadowRoot.innerHTML = '<div id="latbox"><input data-fk="caret"></div>';
+  const before = q.shadowRoot.querySelector('[data-fk]');
+  before.selectionStart = 2;
+  before.selectionEnd = 5;
+  q.shadowRoot.activeElement = before;
+  q._latPatch('latbox', '<input data-fk="caret" value="updated">', '_focusMemo');
+  const after = q.shadowRoot.querySelector('[data-fk]');
+  check('a successful latency patch still restores focus and the text selection',
+    after !== before && after.focused && after.selection.join() === '2,5');
+}
 go('dashboard');
 await tick(20);
 go('diagnostics');

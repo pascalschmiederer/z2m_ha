@@ -9681,7 +9681,13 @@ class Z2MPanel extends HTMLElement {
     if (nb) nb.scrollTop = keep;
     if (key) {
       const again = Array.from(el.querySelectorAll('[data-fk]')).find((e) => e.dataset.fk === key);
-      if (again && again.focus) again.focus();
+      if (again && again.focus) {
+        try {
+          again.focus();
+        } catch (_) {
+          // A newly inserted HA button may not have rendered its internal button yet.
+        }
+      }
     }
   }
 
@@ -10541,8 +10547,12 @@ class Z2MPanel extends HTMLElement {
     if (key) {
       const again = Array.from(r.querySelectorAll('[data-fk]')).find((e) => e.dataset.fk === key);
       if (again && again.focus) {
-        again.focus();
-        if (sel && again.setSelectionRange) again.setSelectionRange(sel[0], sel[1]);
+        try {
+          again.focus();
+          if (sel && again.setSelectionRange) again.setSelectionRange(sel[0], sel[1]);
+        } catch (_) {
+          // Focus and caret restoration must not interrupt a test while HA renders a control.
+        }
       }
     }
   }
@@ -10684,29 +10694,34 @@ class Z2MPanel extends HTMLElement {
       this._syncLatProg();
       return;
     }
-    for (const dev of targets) {
-      if (T.cancel || L.test !== T || this._view.name !== 'diagnostics') break;
-      T.current = dev.friendly_name || dev.ieee_address;
-      this._syncLatProg();
-      try {
-        const res = await this._call('z2m/latency/probe', { device: dev.ieee_address, count: 3 });
-        const s = this._latPingSummary(Array.isArray(res) ? res : res && res.results);
-        T.results.push({ name: T.current, text: s.text, bad: s.bad });
-      } catch (err) {
-        if (this._latMissing(err) || (err && err.code === 'unauthorized')) {
-          T.error = this._latMissing(err)
-            ? 'This version of the integration cannot run tests yet.'
-            : this._feedMessage(err, 'Testing needs an administrator account.');
-          break;
+    try {
+      for (const dev of targets) {
+        if (T.cancel || L.test !== T || this._view.name !== 'diagnostics') break;
+        T.current = dev.friendly_name || dev.ieee_address;
+        this._syncLatProg();
+        try {
+          const res = await this._call('z2m/latency/probe', { device: dev.ieee_address, count: 3 });
+          const s = this._latPingSummary(Array.isArray(res) ? res : res && res.results);
+          T.results.push({ name: T.current, text: s.text, bad: s.bad });
+        } catch (err) {
+          if (this._latMissing(err) || (err && err.code === 'unauthorized')) {
+            T.error = this._latMissing(err)
+              ? 'This version of the integration cannot run tests yet.'
+              : this._feedMessage(err, 'Testing needs an administrator account.');
+            break;
+          }
+          T.results.push({ name: T.current, text: 'Could not be tested', bad: true });
         }
-        T.results.push({ name: T.current, text: 'Could not be tested', bad: true });
+        T.done += 1;
+        this._syncLatProg();
       }
-      T.done += 1;
-      this._syncLatProg();
+    } catch (err) {
+      T.error = this._feedMessage(err, 'The test could not run.');
+    } finally {
+      T.running = false;
+      T.finished = true;
+      T.stopped = T.cancel || (!T.error && T.done < T.total);
     }
-    T.running = false;
-    T.finished = true;
-    T.stopped = T.cancel || (!T.error && T.done < T.total);
     this._syncLatProg();
     if (L.test === T) this._loadLatency();
   }
@@ -10768,13 +10783,13 @@ class Z2MPanel extends HTMLElement {
     // the "waiting N s" line honest while an answer is slow.
     const T = { running: true, total: 3, results: [], error: null, sentAt: Date.now() };
     V.test = T;
-    this._syncLatDevice();
-    clearInterval(this._devTestTick);
-    this._devTestTick = setInterval(() => {
-      if (V.test === T && T.running && L.dev === V) this._syncLatDevice();
-      else clearInterval(this._devTestTick);
-    }, 1000);
     try {
+      this._syncLatDevice();
+      clearInterval(this._devTestTick);
+      this._devTestTick = setInterval(() => {
+        if (V.test === T && T.running && L.dev === V) this._syncLatDevice();
+        else clearInterval(this._devTestTick);
+      }, 1000);
       for (let i = 0; i < T.total; i += 1) {
         T.sentAt = Date.now();
         const scan = this._diagScanning();
@@ -10908,10 +10923,8 @@ class Z2MPanel extends HTMLElement {
     if (V.wake && (V.wake.state === 'arming' || V.wake.state === 'waiting')) return;
     const W = { state: 'arming', samples: [], reason: null, error: null, armedAt: null, waitS: null };
     V.wake = W;
-    this._syncLatDevice();
-    const pending = this._sub('wake', { type: 'z2m/latency/wake_test', device: ieee },
-      (ev) => this._latWakeEvent(V, W, ev));
-    pending.catch((err) => {
+    let pending;
+    const failed = (err) => {
       if (this._subs.wake === pending) delete this._subs.wake;
       if (V.wake !== W) return;
       V.wake = {
@@ -10921,7 +10934,15 @@ class Z2MPanel extends HTMLElement {
           : this._feedMessage(err, 'The test could not start.'),
       };
       this._syncLatDevice();
-    });
+    };
+    try {
+      this._syncLatDevice();
+      pending = this._sub('wake', { type: 'z2m/latency/wake_test', device: ieee },
+        (ev) => this._latWakeEvent(V, W, ev));
+      pending.catch(failed);
+    } catch (err) {
+      failed(err);
+    }
   }
 
   _latWakeEvent(V, W, ev) {
