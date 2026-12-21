@@ -1,7 +1,7 @@
 # Configurable device diagnostics (Issue #1)
 
 Experimental branch: `feature/device-diagnostic-profiles`.
-Manifest test version: `1.20.0b3`.
+Manifest test version: `1.20.0b5`.
 
 Device policies also apply to manual device and network-test assessments. The
 regression checks below are simulated software checks; this test version is not a
@@ -14,7 +14,7 @@ manifest version alone does not publish an installable HACS version.
 
 Every push to `dev` or `feature/device-diagnostic-profiles` on GitHub is published as
 a **pre-release** by `.github/workflows/dev-release.yml`, provided the JavaScript and
-naming tests pass. It gets the next free version (`v1.20.0b3`, `v1.20.0b4`, ...); any
+naming tests pass. It gets the next free version (`v1.20.0b5`, `v1.20.0b6`, ...); any
 further bump lives on the tag only, so the branch's own manifest keeps its version. GitHub
 Actions must be enabled once in the fork's **Actions** tab.
 
@@ -50,6 +50,14 @@ device**. Choose a profile and enter only the values that should override it.
 Empty numeric fields inherit. Selecting warnings to suppress automatically switches
 off **Inherit warning exclusions**. Turn inheritance back on to use the parent's
 list; an empty selection with inheritance off explicitly enables every warning.
+With inheritance on, the list immediately displays the effective parent exclusions
+and names their source. A device uses its selected profile's list, falling back to
+the global list when that profile inherits; a profile uses the global list. In the
+global editor the switch is labelled **Use built-in warning defaults** and means
+no exclusions. Switching inheritance off restores the last custom selection, or
+starts from the inherited list if no custom selection has been entered. Changing
+the device profile updates inherited exclusions immediately and retains other edits.
+Saving inherited exclusions leaves no override, so future parent changes still apply.
 
 A custom typical/p95 response limit also becomes the corresponding occasional-delay
 limit when no occasional-delay value is explicitly configured anywhere in the
@@ -125,6 +133,9 @@ and delayed toggle events from a closed pane cannot restore the old expansion st
 Warning selections previously remained inherited unless the inheritance switch was
 changed separately, silently discarding the selected exclusions on save. Selection
 changes now override inheritance automatically, with readable warning labels.
+The form also previously kept displaying the custom selection after inheritance was
+enabled. It now shows the inherited list and source immediately, follows profile and
+parent changes, and retains the custom draft when toggling inheritance on and off.
 
 Regression coverage includes these form events, closing and reopening the parent
 pane, delayed toggles from previous openings, thermostat
@@ -135,6 +146,6 @@ network and wake-up tests remain part of the panel suite. These checks do not cl
 that the target Firefox session or physical thermostats have been verified.
 
 Local validation of these fixes: the complete Python suite passed (280 tests), the
-panel harness passed 965 checks, the map harness passed 243 checks, and the timing
+panel harness passed 979 checks, the map harness passed 243 checks, and the timing
 extension harness passed 121 checks. The naming checks also passed. All are software
 tests; no physical Home Assistant/Zigbee2MQTT acceptance run was performed.

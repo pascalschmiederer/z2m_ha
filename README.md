@@ -28,7 +28,7 @@ on setup; custom entry titles are preserved. The integration domain and director
 remain `z2m`, so this is a replacement test build, not a second integration for
 parallel installation.
 
-The integration manifest declares test version **1.20.0b3**. This checkout contains
+The integration manifest declares test version **1.20.0b5**. This checkout contains
 unreleased work on `feature/device-diagnostic-profiles`: configurable diagnostic
 thresholds, profiles, warning exclusions and automatic-check preferences per device,
 as well as the manual-test focus fix.
@@ -638,6 +638,9 @@ switch remains the network-wide master switch.
 
 Selecting warning exclusions automatically turns off **Inherit warning exclusions**;
 turn it back on to inherit the parent list. An empty explicit list enables all warnings.
+With inheritance on, the list shows the inherited selection and its source; switching
+it off restores the last custom selection. The global editor instead offers
+**Use built-in warning defaults**, which excludes no warnings.
 **Device offline** and **Device not answering** are separate exclusions; suppressing
 no-answer warnings keeps retry and report-loss warnings available.
 Exclusions change evaluation, not the

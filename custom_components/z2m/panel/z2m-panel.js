@@ -3802,7 +3802,7 @@ class Z2MPanel extends HTMLElement {
         spec.touched = true;
         spec.data = { ...spec.data, ...(ev.detail || {}).value };
         el.data = spec.data;
-        if (spec.changed) spec.changed(spec.data);
+        if (spec.changed) spec.changed(spec.data, el);
       });
     });
 
@@ -9371,11 +9371,37 @@ class Z2MPanel extends HTMLElement {
         assigned_devices: Object.entries(cfg.devices).filter(([, d]) => d.profile === target).map(([id]) => id),
       }),
     }, schema: [] }));
-    if (spec.warningSelection === undefined) spec.warningSelection = JSON.stringify(spec.data.excluded_warnings);
-    spec.changed = (data) => {
-      const selected = JSON.stringify(data.excluded_warnings);
-      if (selected !== spec.warningSelection) data.inherit_warnings = false;
-      spec.warningSelection = selected;
+    const inheritedWarnings = () => {
+      if (!device && target === 'defaults') return { values: [], source: 'built-in defaults' };
+      const parent = device && cfg.profiles[spec.data.profile];
+      if (parent && parent.settings.excluded_warnings !== undefined) {
+        return { values: parent.settings.excluded_warnings, source: `profile “${parent.name}”` };
+      }
+      return { values: cfg.defaults.excluded_warnings || [], source: 'global defaults' };
+    };
+    const warningKey = (values) => JSON.stringify([...(values || [])].sort());
+    const rememberWarnings = () => {
+      spec.warningSelection = warningKey(spec.data.excluded_warnings);
+      spec.warningInheritance = !!spec.data.inherit_warnings;
+      spec.warningProfile = spec.data.profile;
+    };
+    if (spec.data.inherit_warnings) spec.data.excluded_warnings = [...inheritedWarnings().values];
+    else spec.ownWarnings = [...(spec.data.excluded_warnings || [])];
+    rememberWarnings();
+    spec.changed = (data, el) => {
+      const selectionChanged = warningKey(data.excluded_warnings) !== spec.warningSelection;
+      const inheritanceChanged = !!data.inherit_warnings !== spec.warningInheritance;
+      const profileChanged = data.profile !== spec.warningProfile;
+      if (inheritanceChanged && !data.inherit_warnings && !selectionChanged) {
+        data.excluded_warnings = [...(spec.ownWarnings ?? inheritedWarnings().values)];
+      } else if (!inheritanceChanged && !profileChanged && selectionChanged) {
+        data.inherit_warnings = false;
+      }
+      if (data.inherit_warnings) data.excluded_warnings = [...inheritedWarnings().values];
+      else spec.ownWarnings = [...(data.excluded_warnings || [])];
+      spec.data = { ...data };
+      rememberWarnings();
+      if (el) el.data = spec.data;
     };
     spec.schema = [
       ...(device ? [{ name: 'profile', selector: { select: { options: [{ value: 'none', label: 'Global defaults' }, ...options] } } }]
@@ -9388,8 +9414,16 @@ class Z2MPanel extends HTMLElement {
       { name: 'inherit_warnings', selector: { boolean: {} } },
       { name: 'excluded_warnings', selector: { select: { multiple: true, options: cfg.warnings.map((value) => ({ value, label: cfg.warning_labels?.[value] || value.replaceAll('_', ' ') })) } } },
     ];
-    spec.label = (field) => cfg.fields[field.name]?.label || ({ profile: 'Diagnostic profile', profile_name: 'Profile name', assigned_devices: 'Assign this profile to devices', background: 'Automatic background checks', inherit_warnings: 'Inherit warning exclusions', excluded_warnings: 'Warnings to exclude' }[field.name]);
+    spec.label = (field) => cfg.fields[field.name]?.label || ({ profile: 'Diagnostic profile', profile_name: 'Profile name', assigned_devices: 'Assign this profile to devices', background: 'Automatic background checks',
+      inherit_warnings: !device && target === 'defaults' ? 'Use built-in warning defaults' : 'Inherit warning exclusions',
+      excluded_warnings: spec.data.inherit_warnings ? 'Inherited warning exclusions' : 'Warnings to exclude' }[field.name]);
     spec.helper = (field) => {
+      if (field.name === 'inherit_warnings' || field.name === 'excluded_warnings') {
+        const parent = inheritedWarnings();
+        return spec.data.inherit_warnings
+          ? `Using exclusions from ${parent.source}${parent.values.length ? '' : ': no warnings excluded'}. Editing the list creates an override.`
+          : 'This is a custom list. An empty list enables every warning; turn inheritance on to use the parent settings.';
+      }
       if (!cfg.fields[field.name]) return undefined;
       const inherited = { ...(!device && target === 'defaults' ? {} : cfg.defaults),
         ...(device && cfg.profiles[spec.data.profile] ? cfg.profiles[spec.data.profile].settings : {}) };

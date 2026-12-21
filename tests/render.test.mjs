@@ -2606,6 +2606,105 @@ console.log('=== diagnostics: profile and device settings editor ===');
   }
 }
 
+console.log('=== diagnostics: warning inheritance shows the effective selection ===');
+{
+  const saved = fx.latency.main.diagnostics;
+  const send = hass.connection.sendMessagePromise;
+  const cfg = { defaults: { excluded_warnings: ['offline'] }, profiles: {
+    thermostats: { name: 'Thermostats', settings: { excluded_warnings: ['watch'] } },
+    lights: { name: 'Lights', settings: { excluded_warnings: [] } },
+    plugs: { name: 'Plugs', settings: { excluded_warnings: ['offline'] } },
+  }, devices: { [D(5)]: { profile: 'thermostats', settings: { excluded_warnings: ['not_answering'], retry_pct: 75 } } },
+  fields: { retry_pct: { default: 20, min: 0, max: 100, label: 'Command retry limit (%)' } },
+  warnings: ['watch', 'weak_signal', 'offline', 'not_answering'] };
+  fx.latency.main.diagnostics = cfg;
+  hass.connection.sendMessagePromise = (msg) => {
+    if (msg.type === 'z2m/latency/config' && msg.diagnostics) {
+      sent.push(msg);
+      fx.latency.main.diagnostics = { ...cfg, ...msg.diagnostics };
+      return Promise.resolve({ config: { ...latCfg }, diagnostics: fx.latency.main.diagnostics });
+    }
+    return send(msg);
+  };
+  const formEl = (key) => {
+    const root = p._lat.ui.layer ? p._dgEl : p.shadowRoot;
+    return root.querySelectorAll('[data-form]').find((e) => e.dataset.form === key);
+  };
+  const edit = (key, value) => formEl(key).listeners['value-changed']({ stopPropagation() {}, detail: { value } });
+  const selected = (key) => JSON.stringify(formEl(key).data.excluded_warnings);
+  try {
+    go('diagnostics');
+    await tick(80);
+    await act('dgsettings');
+    edit('policy:defaults', { inherit_warnings: true });
+    check('global inheritance immediately shows the empty built-in exclusion list', selected('policy:defaults') === '[]'
+      && p._forms['policy:defaults'].helper({ name: 'excluded_warnings' }).includes('built-in defaults: no warnings excluded'));
+    edit('policy:defaults', { inherit_warnings: false });
+    check('turning inheritance off restores the previous global selection', selected('policy:defaults') === '["offline"]');
+    edit('policy:target', { target: 'thermostats' });
+    const fold = p._dgEl.querySelectorAll('[data-latfold]').find((e) => e.dataset.latfold === 'policy-settings');
+    fold.open = true;
+    fold.emit('toggle');
+    const form = formEl('policy:thermostats');
+    edit('policy:thermostats', { inherit_warnings: true });
+    check('a profile immediately displays exclusions from global defaults in the same form',
+      formEl('policy:thermostats') === form && selected('policy:thermostats') === '["offline"]'
+      && p._forms['policy:thermostats'].label({ name: 'excluded_warnings' }) === 'Inherited warning exclusions');
+    edit('policy:thermostats', { inherit_warnings: false });
+    check('turning profile inheritance off restores its own exclusions', selected('policy:thermostats') === '["watch"]');
+    edit('policy:thermostats', { excluded_warnings: [] });
+    edit('policy:thermostats', { inherit_warnings: true, excluded_warnings: [] });
+    check('enabling inheritance takes priority over an old selection in the same form event',
+      form.data.inherit_warnings && selected('policy:thermostats') === '["offline"]' && fold.open);
+    await inLayer('policysave').onclick();
+    check('saving inherited profile warnings omits an override and reloads the inherited selection',
+      !Object.hasOwn(fx.latency.main.diagnostics.profiles.thermostats.settings, 'excluded_warnings')
+      && formEl('policy:thermostats').data.inherit_warnings && selected('policy:thermostats') === '["offline"]');
+    fx.latency.main.diagnostics.defaults.excluded_warnings = ['weak_signal'];
+    push('z2m/latency/subscribe', { type: 'window', received_at: Date.now() / 1000 });
+    await tick(60);
+    check('an inherited list follows subsequent parent changes without becoming an override',
+      selected('policy:thermostats') === '["weak_signal"]' && formEl('policy:thermostats').data.inherit_warnings);
+    await closePane();
+    p._go({ name: 'device', ieee: D(5) });
+    await tick(80);
+    const key = `policy:${D(5)}`;
+    edit(key, { inherit_warnings: true });
+    check('a device inherits through a profile to global defaults', selected(key) === '["weak_signal"]'
+      && formEl(key).data.retry_pct === 75);
+    edit(key, { profile: 'plugs' });
+    check('switching the device profile immediately refreshes the inherited selection and source',
+      selected(key) === '["offline"]' && formEl(key).data.inherit_warnings
+      && p._forms[key].helper({ name: 'excluded_warnings' }).includes('profile “Plugs”'));
+    edit(key, { profile: 'lights' });
+    check('an explicitly empty profile list overrides the global exclusions', selected(key) === '[]'
+      && formEl(key).data.inherit_warnings);
+    edit(key, { inherit_warnings: false });
+    check('turning device inheritance off restores its own list after profile changes', selected(key) === '["not_answering"]');
+    edit(key, { profile: 'plugs' });
+    check('switching a profile preserves an explicit device exclusion list', selected(key) === '["not_answering"]');
+    edit(key, { excluded_warnings: [] });
+    await act('policysave');
+    check('an explicit empty device selection remains an override after saving',
+      !formEl(key).data.inherit_warnings && selected(key) === '[]'
+      && JSON.stringify(fx.latency.main.diagnostics.devices[D(5)].settings.excluded_warnings) === '[]');
+    edit(key, { inherit_warnings: true });
+    await act('policysave');
+    check('saving inherited device warnings retains its profile and numeric overrides without freezing the list',
+      formEl(key).data.inherit_warnings && selected(key) === '["offline"]'
+      && fx.latency.main.diagnostics.devices[D(5)].profile === 'plugs'
+      && fx.latency.main.diagnostics.devices[D(5)].settings.retry_pct === 75
+      && !Object.hasOwn(fx.latency.main.diagnostics.devices[D(5)].settings, 'excluded_warnings'));
+  } finally {
+    hass.connection.sendMessagePromise = send;
+    if (saved === undefined) delete fx.latency.main.diagnostics;
+    else fx.latency.main.diagnostics = saved;
+    Object.keys(p._forms).filter((k) => k.startsWith('policy:')).forEach((k) => delete p._forms[k]);
+    p._policyTarget = null;
+    go('dashboard');
+  }
+}
+
 console.log('=== diagnostics: profile assessment and warning exclusions ===');
 {
   const policy = { response_ms: 1500, response_p95_ms: 25000, watch_ms: 1500, watch_p95_ms: 25000,
