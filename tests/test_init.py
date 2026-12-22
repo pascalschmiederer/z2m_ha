@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import patch
 
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import label_registry as lr
@@ -21,7 +22,44 @@ from custom_components.z2m.const import (
     NAME,
     PANEL_URL_PATH,
 )
+from custom_components.z2m.coordinator import Z2MData
 from custom_components.z2m.repairs import async_create_fix_flow
+
+
+async def test_pending_log_restore_does_not_delay_home_assistant_startup(
+    hass: HomeAssistant, mqtt
+) -> None:
+    """An in-flight recovery publish must not keep HA in the starting state."""
+    data = Z2MData(hass, "zigbee2mqtt")
+    publish_started = asyncio.Event()
+    release_publish = asyncio.Event()
+
+    async def stalled_publish(path, payload) -> None:
+        publish_started.set()
+        await release_publish.wait()
+
+    with (
+        patch.object(
+            data._log_restore_store, "async_load", return_value={"level": "warning"}
+        ),
+        patch.object(data, "async_request", side_effect=stalled_publish) as request,
+        patch("custom_components.z2m.coordinator.LOG_RESTORE_RETRY_GRACE", 0),
+    ):
+        try:
+            await data.async_start()
+            await asyncio.wait_for(publish_started.wait(), timeout=5)
+            await asyncio.wait_for(hass.async_start(), timeout=5)
+
+            assert hass.state is CoreState.running
+            assert not release_publish.is_set()
+            assert data._verbose_restore == "warning"
+            request.assert_awaited_once_with(
+                "options", {"options": {"advanced": {"log_level": "warning"}}}
+            )
+        finally:
+            release_publish.set()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            data.async_stop()
 
 
 async def test_the_config_flow_asks_for_the_base_topic_and_allows_one_entry(

@@ -28,10 +28,11 @@ on setup; custom entry titles are preserved. The integration domain and director
 remain `z2m`, so this is a replacement test build, not a second integration for
 parallel installation.
 
-The integration manifest declares test version **1.20.0b5**. This checkout contains
+The integration manifest declares test version **1.20.0b6**. This checkout contains
 unreleased work on `feature/device-diagnostic-profiles`: configurable diagnostic
 thresholds, profiles, warning exclusions and automatic-check preferences per device,
-as well as the manual-test focus fix.
+as well as the manual-test focus fix. Pairing log-level recovery runs in the
+background so an unavailable MQTT broker cannot delay Home Assistant startup.
 
 The new diagnostic settings have automated software coverage, including Home
 Assistant's test harness with mocked MQTT. Physical-device behavior of these branch

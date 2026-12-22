@@ -1,7 +1,7 @@
 # Configurable device diagnostics (Issue #1)
 
 Experimental branch: `feature/device-diagnostic-profiles`.
-Manifest test version: `1.20.0b5`.
+Manifest test version: `1.20.0b6`.
 
 Device policies also apply to manual device and network-test assessments. The
 regression checks below are simulated software checks; this test version is not a
@@ -14,7 +14,7 @@ manifest version alone does not publish an installable HACS version.
 
 Every push to `dev` or `feature/device-diagnostic-profiles` on GitHub is published as
 a **pre-release** by `.github/workflows/dev-release.yml`, provided the JavaScript and
-naming tests pass. It gets the next free version (`v1.20.0b5`, `v1.20.0b6`, ...); any
+naming tests pass. It gets the next free version (`v1.20.0b6`, `v1.20.0b7`, ...); any
 further bump lives on the tag only, so the branch's own manifest keeps its version. GitHub
 Actions must be enabled once in the fork's **Actions** tab.
 
